@@ -1,1 +1,1 @@
-import{jsx as n}from"react/jsx-runtime";function a({children:t,as:e="div",...r}){return n(e,{dangerouslySetInnerHTML:{__html:t},...r})}export{a as default};
+import{jsx as e}from"react/jsx-runtime";function t({children:t,as:n=`div`,...r}){return e(n,{dangerouslySetInnerHTML:{__html:t},...r})}export{t as default};

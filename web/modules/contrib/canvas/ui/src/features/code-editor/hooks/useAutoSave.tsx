@@ -14,8 +14,10 @@ import {
   setStatus,
 } from '@/features/code-editor/codeEditorSlice';
 import {
+  getTranslatableStringsPayload,
   serializeDataDependencies,
   serializeProps,
+  serializeRequired,
   serializeSlots,
 } from '@/features/code-editor/utils/utils';
 import { useUpdateAutoSaveMutation as updateGlobalAssetLibraryMutation } from '@/services/assetLibrary';
@@ -142,9 +144,12 @@ const useAutoSave = (requestedComponentId: string): void => {
           compiledCss,
           props: serializeProps(props),
           slots: serializeSlots(slots),
-          required,
+          required: serializeRequired(props, required),
           importedJsComponents: importedJsComponentsRef.current,
           dataDependencies: serializeDataDependencies(props, dataDependencies),
+          // Derived from the `sourceCodeJs` sent with it, never from state
+          // that may still describe other source code.
+          ...getTranslatableStringsPayload(sourceCodeJs),
         },
       });
     }, 1000);

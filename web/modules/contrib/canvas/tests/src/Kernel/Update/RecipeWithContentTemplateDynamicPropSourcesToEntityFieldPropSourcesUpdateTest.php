@@ -12,6 +12,7 @@ use Drupal\KernelTests\KernelTestBase;
 use Drupal\Tests\canvas\Functional\Update\ContentTemplateDynamicPropSourcesToEntityFieldPropSourcesUpdateTest;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\IgnoreDeprecations;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Proves that no update path is necessary for exported content templates.
@@ -23,6 +24,7 @@ use PHPUnit\Framework\Attributes\IgnoreDeprecations;
  * @legacy-covers \canvas_post_update_0013_update_dynamic_prop_sources_to_entity_field_prop_sources
  */
 #[Group('canvas')]
+#[RunTestsInSeparateProcesses]
 final class RecipeWithContentTemplateDynamicPropSourcesToEntityFieldPropSourcesUpdateTest extends KernelTestBase {
 
   use RecipeTestTrait;
@@ -45,7 +47,14 @@ final class RecipeWithContentTemplateDynamicPropSourcesToEntityFieldPropSourcesU
  */
   #[IgnoreDeprecations]
   public function test(): void {
-    $this->expectDeprecation(ContentTemplateDynamicPropSourcesToEntityFieldPropSourcesUpdateTest::EXPECT_DEPRECATION_3566701);
+    // expectUserDeprecationMessage() needs Drupal 11.4, and Drupal 12 removed
+    // expectDeprecation().
+    if (version_compare(\Drupal::VERSION, '11.4', '>=')) {
+      $this->expectUserDeprecationMessage(ContentTemplateDynamicPropSourcesToEntityFieldPropSourcesUpdateTest::EXPECT_DEPRECATION_3566701);
+    }
+    else {
+      $this->expectDeprecation(ContentTemplateDynamicPropSourcesToEntityFieldPropSourcesUpdateTest::EXPECT_DEPRECATION_3566701);
+    }
 
     // The recipe should apply without errors, because the components used by
     // the content should be available by the time the content is imported.

@@ -4,7 +4,7 @@ dependencies:
   - canvas:canvas
 package: Testing
 
-# Information added by Drupal.org packaging script on 2026-09-25
-version: '1.12.0'
+# Information added by Drupal.org packaging script on 2026-11-18
+version: '1.13.0'
 project: 'canvas'
-datestamp: 1790371268
+datestamp: 1795040884

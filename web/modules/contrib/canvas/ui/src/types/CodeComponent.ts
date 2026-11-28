@@ -1,3 +1,4 @@
+import type { TranslatableString } from '@drupal-canvas/translatable-strings';
 import type derivedPropTypes from '@/features/code-editor/component-data/derivedPropTypes';
 
 export interface DataFetch {
@@ -14,6 +15,7 @@ export interface CodeComponent {
   status: boolean;
   type: CodeComponentType;
   props: CodeComponentProp[];
+  // Prop IDs, not machine names. Converted to names on serialization.
   required: string[];
   slots: any[];
   sourceCodeJs: string;
@@ -54,6 +56,9 @@ export interface CodeComponentSerialized extends Omit<
   compiledJs?: string;
   compiledCss?: string;
   importedJsComponents?: string[];
+  // Derived from `sourceCodeJs` whenever it is sent; `null` when unknown.
+  // @see getTranslatableStringsPayload()
+  translatableStrings?: TranslatableString[] | null;
   links?: Record<string, string>;
 }
 
@@ -208,7 +213,8 @@ export type CodeComponentPropPreviewValue =
   | CodeComponentPropVideoExample[]
   | CodeComponentPropDocumentExample[]
   | ResolvedColorProp
-  | null;
+  | null
+  | undefined;
 
 export interface AssetLibrary {
   id: string;
@@ -274,7 +280,8 @@ export interface BrandKit {
   id: string;
   label: string;
   fonts: BrandKitFont[] | null;
-  colors: BrandKitColor[] | null;
+  /** Absent while the Brand kit has no colors, rather than an empty list. */
+  colors?: BrandKitColor[] | null;
 }
 
 export type BrandKitFontVariantType = 'static' | 'variable';

@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Drupal\canvas\Controller;
 
-use Drupal\canvas\AssetRenderer;
 use Drupal\canvas\AutoSave\AutoSaveManager;
 use Drupal\canvas\CanvasUriDefinitions;
 use Drupal\canvas\Config\ThemeSettingsDiscovery;
+use Drupal\canvas\ContentTemplateRepository;
 use Drupal\canvas\Entity\BrandKit;
 use Drupal\canvas\Entity\ComponentTreeEntityInterface;
 use Drupal\canvas\Entity\ContentTemplate;
@@ -23,7 +23,6 @@ use Drupal\canvas\Resource\CanvasResourceLink;
 use Drupal\canvas\Resource\CanvasResourceLinkCollection;
 use Drupal\Component\Utility\Html;
 use Drupal\Core\Access\AccessResult;
-use Drupal\Core\Asset\AttachedAssets;
 use Drupal\Core\Asset\LibraryDiscoveryInterface;
 use Drupal\Core\Cache\CacheableMetadata;
 use Drupal\Core\Config\ConfigFactoryInterface;
@@ -48,7 +47,6 @@ use Symfony\Component\DependencyInjection\Attribute\Autowire;
 final class CanvasController {
 
   public function __construct(
-    private readonly AssetRenderer $assetRenderer,
     protected ThemeManagerInterface $themeManager,
     protected readonly ConfigFactoryInterface $configFactory,
     #[Autowire(service: 'plugin.manager.field.widget')]
@@ -65,6 +63,7 @@ final class CanvasController {
     private readonly CanvasExtensionPluginManager $extensionPluginManager,
     private readonly ThemeSettingsDiscovery $themeSettingsDiscovery,
     private readonly GlobalImports $globalImports,
+    private readonly ContentTemplateRepository $contentTemplateRepository,
     private readonly LanguageManagerInterface $languageManager,
   ) {}
 
@@ -110,18 +109,6 @@ HTML;
   public function __invoke(?string $entity_type, ?EntityInterface $entity) : HtmlResponse {
     // @phpstan-ignore-next-line function.alreadyNarrowedType
     \assert($this->validateTransformAssetLibraries());
-    // List of libraries to load in the preview iframe.
-    $preview_libraries = [
-      'system/base',
-      ...$this->themeManager->getActiveTheme()->getLibraries(),
-    ];
-
-    // Assets for the preview <iframe>s. They will be rendered by
-    // \Drupal\canvas\AssetRenderer and added to `drupalSettings` in
-    // the response. They are used when rendering the preview <iframe>s.
-    // @see ui/src/components/ComponentPreview.tsx
-    $preview_assets = (new AttachedAssets())->setLibraries($preview_libraries);
-
     $canvas_module_path = $this->moduleHandler->getModule('canvas')->getPath();
     $dev_mode = $this->moduleHandler->moduleExists('canvas_dev_mode');
     // @todo Remove the use of 'canvas_dev_cd' flag in https://git.drupalcode.org/project/canvas/-/work_items/3591732
@@ -135,16 +122,22 @@ HTML;
     $system_site_config = $this->configFactory->get('system.site');
     $entity_types_with_keys = [];
     $entity_type_labels = [];
-    foreach ($this->entityTypeManager->getDefinitions() as $entity_type_id => $entity_type_definition) {
-      if ($entity_type_id === 'node' || $entity_type_definition->entityClassImplements(ComponentTreeEntityInterface::class)) {
+    $content_template_entity_types = [];
+    $all_definitions = $this->entityTypeManager->getDefinitions();
+    foreach ($all_definitions as $entity_type_id => $entity_type_definition) {
+      $is_template_supported = ContentTemplateRepository::isSupportedEntityType($entity_type_definition);
+      if ($is_template_supported) {
+        $has_bundle_support = $entity_type_definition->hasKey('bundle');
+        $content_template_entity_types[$entity_type_id] = [
+          'label' => (string) $entity_type_definition->getLabel(),
+          'bundleCollectionLabel' => $this->contentTemplateRepository->getBundleCollectionLabel($entity_type_id),
+          'bundleLabel' => $has_bundle_support ? $entity_type_definition->getBundleLabel() : NULL,
+        ];
+      }
+      if ($is_template_supported || $entity_type_definition->entityClassImplements(ComponentTreeEntityInterface::class)) {
+        $bundles = $this->entityTypeBundleInfo->getBundleInfo($entity_type_id);
         $entity_types_with_keys[$entity_type_id] = $entity_type_definition->getKeys();
-        if ($entity_type_definition->getBundleEntityType()) {
-          $bundles = $this->entityTypeBundleInfo->getBundleInfo($entity_type_id);
-          $entity_type_labels[$entity_type_id] = \array_map(fn($bundle) => $bundle['label'], $bundles);
-        }
-        else {
-          $entity_type_labels[$entity_type_id] = $entity_type_definition->getLabel();
-        }
+        $entity_type_labels[$entity_type_id] = \array_map(fn($bundle) => $bundle['label'], $bundles);
       }
     }
     $extensions = $this->extensionPluginManager->getDefinitions();
@@ -238,6 +231,7 @@ HTML;
               : Url::fromRoute('canvas.boot.empty')->getInternalPath(),
             'entityTypeKeys' => $entity_types_with_keys,
             'entityTypeLabels' => $entity_type_labels,
+            'contentTemplateEntityTypes' => $content_template_entity_types,
             'devMode' => $dev_mode,
             // @todo Remove the use of 'canvas_dev_cd' flag in https://git.drupalcode.org/project/canvas/-/work_items/3591732
             'devConflictDetectionMode' => $dev_conflict_detection,
@@ -248,14 +242,6 @@ HTML;
             'pageExtensions' => $page_extensions,
             'aiExtensionAvailable' => $ai_extension_available,
             'personalizationExtensionAvailable' => $personalization_extension_available,
-          // Allow for perfect component previews, by letting the client side
-          // know what global assets to load in component preview <iframe>s.
-          // @see ui/src/components/ComponentPreview.tsx
-            'globalAssets' => [
-              'css' => $this->assetRenderer->renderCssAssets($preview_assets),
-              'jsHeader' => $this->assetRenderer->renderJsHeaderAssets($preview_assets),
-              'jsFooter' => $this->assetRenderer->renderJsFooterAssets($preview_assets),
-            ],
             'canvasModulePath' => $canvas_module_path,
             'permissions' => [
               'pageVariants' => $this->currentUser->hasPermission(PageVariant::ADMIN_PERMISSION),

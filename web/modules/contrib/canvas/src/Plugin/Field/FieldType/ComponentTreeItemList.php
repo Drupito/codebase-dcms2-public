@@ -210,6 +210,21 @@ final class ComponentTreeItemList extends FieldItemList implements RenderableInt
     return NULL;
   }
 
+  /**
+   * Moves an item after another while preserving references held by updaters.
+   */
+  public function moveItemAfter(ComponentTreeItem $item, ComponentTreeItem $after): void {
+    \assert($item !== $after && $item->getParent() === $this && $after->getParent() === $this);
+    $delta = $this->getComponentTreeDeltaByUuid($item->getUuid());
+    \assert($delta !== NULL);
+    \array_splice($this->list, $delta, 1);
+    $after_delta = $this->getComponentTreeDeltaByUuid($after->getUuid());
+    \assert($after_delta !== NULL);
+    \array_splice($this->list, $after_delta + 1, 0, [$item]);
+    $this->rekey();
+    $this->onChange((string) ($after_delta + 1));
+  }
+
   public function getComponentIdList(): array {
     return \array_unique(\array_column($this->getValue(), 'component_id'));
   }
@@ -362,6 +377,16 @@ final class ComponentTreeItemList extends FieldItemList implements RenderableInt
           throw $e;
         }
         catch (\Throwable $e) {
+          // Check if this exception wraps a FormAjaxException or
+          // EnforcedResponseException.
+          // When these exceptions are thrown during inline template
+          // rendering, Twig wraps them in RuntimeError. We need to unwrap
+          // and rethrow them to allow Ajax form submissions to work
+          // correctly in component slots.
+          $previous = $e->getPrevious();
+          if ($previous instanceof EnforcedResponseException || $previous instanceof FormAjaxException) {
+            throw $previous;
+          }
           // @todo Remove all the wrapping-in-RenderSafeComponentContainer complexity and make ComponentSourceInterface::renderComponent() for that instead in https://www.drupal.org/i/3521041
           $build[$component_subtree_uuid][$component_instance_uuid] = RenderSafeComponentContainer::handleComponentException(
             $e,

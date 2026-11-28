@@ -3,8 +3,7 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DeepChat } from 'deep-chat-react';
-import { useParams } from 'react-router';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router';
 import AiWelcome from '@assets/icons/ai-welcome.svg?react';
 import { Box, Flex, Text } from '@radix-ui/themes';
 
@@ -12,10 +11,13 @@ import { useAppDispatch, useAppSelector } from '@/app/hooks';
 import {
   selectCodeComponentProperty,
   setCodeComponentProperty,
+  setRequiredFromNames,
 } from '@/features/code-editor/codeEditorSlice';
 import {
   deserializeProps,
   deserializeSlots,
+  getTranslatableStringsPayload,
+  serializeRequired,
 } from '@/features/code-editor/utils/utils';
 import { FORM_TYPES } from '@/features/form/constants';
 import { setFieldValue } from '@/features/form/formStateSlice';
@@ -143,7 +145,10 @@ const componentStructureHandler = {
     navigate: any;
   }) => {
     const component = message.component_structure;
-    await createCodeComponent(component).unwrap();
+    await createCodeComponent({
+      ...component,
+      ...getTranslatableStringsPayload(component.sourceCodeJs ?? ''),
+    }).unwrap();
     navigate(`/code-editor/component/${component.machineName}`);
   },
 };
@@ -172,7 +177,7 @@ const requiredPropsHandler = {
   canHandle: (msg: any) =>
     'required_props' in msg && Array.isArray(msg.required_props),
   handle: async ({ message, dispatch }: { message: any; dispatch: any }) => {
-    dispatch(setCodeComponentProperty(['required', message.required_props]));
+    dispatch(setRequiredFromNames(message.required_props));
   },
 };
 
@@ -683,8 +688,16 @@ const AiWizard = () => {
   const codeComponentName = useAppSelector(
     selectCodeComponentProperty('machineName'),
   );
-  const codeComponentRequiredProps = useAppSelector(
+  const codeComponentProps = useAppSelector(
+    selectCodeComponentProperty('props'),
+  );
+  const codeComponentRequiredIds = useAppSelector(
     selectCodeComponentProperty('required'),
+  );
+  // Convert ID-based required to name-based for the AI backend.
+  const codeComponentRequiredProps = useMemo(
+    () => serializeRequired(codeComponentProps, codeComponentRequiredIds),
+    [codeComponentProps, codeComponentRequiredIds],
   );
   const model = useAppSelector(selectModel);
   const textPropsMap = Object.fromEntries(

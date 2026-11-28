@@ -1,5 +1,6 @@
 import { camelCase, isEqual } from 'lodash';
 import { v4 as uuidv4 } from 'uuid';
+import { getTranslatableStringsFromSource } from '@drupal-canvas/translatable-strings';
 
 import derivedPropTypes from '@/features/code-editor/component-data/derivedPropTypes';
 import { CONFIG_EXAMPLE_URLS as DOCUMENT_CONFIG_EXAMPLE_URLS } from '@/features/code-editor/component-data/forms/FormPropTypeDocument';
@@ -51,6 +52,45 @@ export function serializeDataDependencies(
     serialized.entityFields = entityFields;
   }
   return serialized;
+}
+
+let lastTranslatableStrings: {
+  source: string;
+  result: ReturnType<typeof getTranslatableStringsFromSource>;
+} | null = null;
+
+/**
+ * Extracts the translatable strings of source code, memoized for the last one.
+ *
+ * The preview and every request that sends the source code need the result
+ * for the same, current source code.
+ */
+export function getTranslatableStrings(
+  sourceCodeJs: string,
+): ReturnType<typeof getTranslatableStringsFromSource> {
+  if (lastTranslatableStrings?.source !== sourceCodeJs) {
+    lastTranslatableStrings = {
+      source: sourceCodeJs,
+      result: getTranslatableStringsFromSource(sourceCodeJs),
+    };
+  }
+  return lastTranslatableStrings.result;
+}
+
+/**
+ * Builds the `translatableStrings` of a payload that sends `sourceCodeJs`.
+ *
+ * Always derive it from the exact source code in the same payload. Without
+ * the property, Drupal treats the strings as unknown: the component's strings
+ * are not translated until they are sent with its source code.
+ */
+export function getTranslatableStringsPayload(
+  sourceCodeJs: string,
+): Pick<CodeComponentSerialized, 'translatableStrings'> {
+  const result = getTranslatableStrings(sourceCodeJs);
+  return 'translatableStrings' in result
+    ? { translatableStrings: result.translatableStrings }
+    : {};
 }
 
 /**
@@ -258,6 +298,14 @@ export function parsePropValueForPreview(
       (prop.example as string) ?? '',
       brandKitColors,
     );
+  }
+
+  // A single content entity reference prop has no example. A live render
+  // leaves it out of the props when it has no value, so the preview does too:
+  // `JSON.stringify()` drops `undefined`.
+  // @see \Drupal\canvas\Plugin\Canvas\ComponentSource\JsComponent::getExplicitInput()
+  if (prop.derivedType === 'contentEntityReference' && prop.type === 'object') {
+    return undefined;
   }
 
   switch (prop.type) {
@@ -778,6 +826,56 @@ export function deserializeSlots(
 }
 
 /**
+ * Converts the internal ID-based required array to a name-based required array
+ * suitable for JSON Schema serialization.
+ *
+ * Only includes entries for props that have a non-empty name, since unnamed
+ * props are not serialized.
+ *
+ * @param props - The deserialized props with IDs.
+ * @param requiredIds - The array of prop IDs that are marked as required.
+ * @returns An array of prop machine names that are required.
+ */
+export function serializeRequired(
+  props: CodeComponentProp[],
+  requiredIds: string[],
+): string[] {
+  const requiredNames: string[] = [];
+  for (const prop of props) {
+    if (requiredIds.includes(prop.id) && prop.name) {
+      const machineName = getPropMachineName(prop.name);
+      if (!requiredNames.includes(machineName)) {
+        requiredNames.push(machineName);
+      }
+    }
+  }
+  return requiredNames;
+}
+
+/**
+ * Converts a name-based required array (from JSON Schema) to an ID-based
+ * required array for internal state management.
+ *
+ * @param props - The deserialized props with IDs.
+ * @param requiredNames - The array of prop machine names that are required.
+ * @returns An array of prop IDs that are required.
+ */
+export function deserializeRequired(
+  props: CodeComponentProp[],
+  requiredNames: string[] | undefined,
+): string[] {
+  if (!requiredNames || !requiredNames.length) {
+    return [];
+  }
+  return props
+    .filter(
+      (prop) =>
+        prop.name && requiredNames.includes(getPropMachineName(prop.name)),
+    )
+    .map((prop) => prop.id);
+}
+
+/**
  * Deserializes a code component.
  */
 export function deserializeCodeComponent(
@@ -802,6 +900,7 @@ export function deserializeCodeComponent(
     ...codeComponent,
     type: codeComponent.type ?? 'react',
     props,
+    required: deserializeRequired(props, codeComponent.required),
     slots: deserializeSlots(codeComponent.slots),
     sourceCodeJs: codeComponent.sourceCodeJs ?? '',
     sourceCodeCss: codeComponent.sourceCodeCss ?? '',

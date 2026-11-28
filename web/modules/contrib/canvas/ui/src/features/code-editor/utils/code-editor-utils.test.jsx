@@ -12,10 +12,13 @@ import {
 import {
   deserializeCodeComponent,
   deserializeProps,
+  deserializeRequired,
   deserializeSlots,
   formatToValidImportName,
   getPropValuesForPreview,
+  serializeDataDependencies,
   serializeProps,
+  serializeRequired,
   serializeSlots,
 } from '@/features/code-editor/utils/utils';
 
@@ -532,6 +535,36 @@ describe('Code editor preview utilities', () => {
     });
   });
 
+  it('leaves out a single content entity reference prop, and gives an empty list for a list', () => {
+    const $ref =
+      'json-schema-definitions://canvas.module/content-entity-reference';
+    const result = getPropValuesForPreview(
+      [
+        {
+          id: 'cer-single',
+          name: 'Author',
+          type: 'object',
+          $ref,
+          example: '',
+          derivedType: 'contentEntityReference',
+        },
+        {
+          id: 'cer-list',
+          name: 'Related',
+          type: 'array',
+          items: { type: 'object', $ref },
+          example: [],
+          allowMultiple: true,
+          derivedType: 'contentEntityReference',
+        },
+      ],
+      null,
+    );
+    expect(result.author).toBeUndefined();
+    expect(result.related).toEqual([]);
+    expect(JSON.parse(JSON.stringify(result))).toEqual({ related: [] });
+  });
+
   it('handles empty props when extracting values for preview', () => {
     const result = getPropValuesForPreview([], null);
     expect(result).toEqual({});
@@ -765,6 +798,20 @@ describe('getDataDependenciesFromAst', () => {
     });
   });
 
+  it('should detect needed drupalSettings when using useDateFormatter', () => {
+    const code = `
+      // Random import.
+      import useSWR from 'swr';
+      // With different local identifier.
+      import { useDateFormatter as useFormatter } from 'drupal-canvas/react';
+    `;
+    const ast = parse(code, { sourceType: 'module' });
+    const result = getDataDependenciesFromAst(ast);
+    expect(result).to.deep.equal({
+      drupalSettings: ['v0.langcode'],
+    });
+  });
+
   it('should detect needed drupalSettings when using both getSiteData and JsonApiClient, and should prevent duplicates', () => {
     const code = `
       // Random import.
@@ -779,6 +826,48 @@ describe('getDataDependenciesFromAst', () => {
     expect(result).to.deep.equal({
       drupalSettings: ['v0.baseUrl', 'v0.jsonapiSettings', 'v0.branding'],
     });
+  });
+
+  it('detects langcode for namespace access to useDateFormatter', () => {
+    const ast = parse(
+      `import * as canvas from 'drupal-canvas/react'; canvas.useDateFormatter();`,
+      { sourceType: 'module' },
+    );
+    expect(getDataDependenciesFromAst(ast)).to.deep.equal({
+      drupalSettings: ['v0.langcode'],
+    });
+  });
+
+  it('combines date and context imports without duplicate settings', () => {
+    const ast = parse(
+      `import { useDateFormatter as useFormatter, useSiteContext } from 'drupal-canvas/react';
+       import * as canvas from 'drupal-canvas/react';
+       canvas.useDateFormatter();`,
+      { sourceType: 'module' },
+    );
+    expect(getDataDependenciesFromAst(ast)).to.deep.equal({
+      drupalSettings: [
+        'v0.langcode',
+        'v0.baseUrl',
+        'v0.branding',
+        'v0.themeAssets',
+      ],
+    });
+  });
+
+  it('does not attach runtime settings for the date options type', () => {
+    const ast = parse(
+      `import type { CanvasDateFormatOptions } from 'drupal-canvas';`,
+      { sourceType: 'module', plugins: ['typescript'] },
+    );
+    expect(getDataDependenciesFromAst(ast)).to.deep.equal({});
+  });
+
+  it('ignores date formatting imports from unrelated packages', () => {
+    const ast = parse(`import { useDateFormatter } from 'another-package';`, {
+      sourceType: 'module',
+    });
+    expect(getDataDependenciesFromAst(ast)).to.deep.equal({});
   });
 
   it('should detect needed drupalSettings for members of namespace imports', () => {
@@ -820,7 +909,25 @@ describe('getDataDependenciesFromAst', () => {
         'v0.baseUrl',
         'v0.branding',
         'v0.themeAssets',
+        'v0.langcode',
         'v0.jsonapiSettings',
+      ],
+    });
+  });
+
+  it('attaches langcode for a component that only uses useSiteContext', () => {
+    const ast = parse(
+      `import { useSiteContext } from 'drupal-canvas/react';
+       import * as canvas from 'drupal-canvas/react';
+       canvas.useSiteContext();`,
+      { sourceType: 'module' },
+    );
+    expect(getDataDependenciesFromAst(ast)).to.deep.equal({
+      drupalSettings: [
+        'v0.baseUrl',
+        'v0.branding',
+        'v0.themeAssets',
+        'v0.langcode',
       ],
     });
   });
@@ -894,5 +1001,145 @@ describe('deserializeCodeComponent', () => {
     expect(result.dataDependencies).toEqual({});
     expect(result.props).toEqual([]);
     expect(result.slots).toEqual([]);
+  });
+
+  it('converts required prop names to prop IDs', () => {
+    const result = deserializeCodeComponent({
+      props: {
+        title: { title: 'Title', type: 'string', examples: ['Hello'] },
+        body: { title: 'Body', type: 'string', examples: ['World'] },
+      },
+      required: ['title'],
+    });
+    expect(result.required).toEqual([result.props[0].id]);
+  });
+
+  describe('round-trips a list content entity reference prop', () => {
+    const CONTENT_ENTITY_REFERENCE_REF =
+      'json-schema-definitions://canvas.module/content-entity-reference';
+    const expressions = ['ℹ︎␜entity:node:article␝title␞␟value'];
+
+    it.each([
+      {
+        label: 'unlimited',
+        maxItems: undefined,
+        expectedValueMode: 'unlimited',
+        expectedLimitedCount: 1,
+      },
+      {
+        label: 'limited',
+        maxItems: 3,
+        expectedValueMode: 'limited',
+        expectedLimitedCount: 3,
+      },
+    ])('$label', ({ maxItems, expectedValueMode, expectedLimitedCount }) => {
+      const serializedProp = {
+        title: 'Authors',
+        type: 'array',
+        items: { type: 'object', $ref: CONTENT_ENTITY_REFERENCE_REF },
+        ...(maxItems && { maxItems }),
+      };
+      const result = deserializeCodeComponent({
+        props: {
+          authors: {
+            ...serializedProp,
+            // The server adds the target to `items` for list props.
+            items: {
+              ...serializedProp.items,
+              'x-allowed-entity-type-id': 'node',
+              'x-allowed-bundle': 'article',
+            },
+          },
+        },
+        dataDependencies: { entityFields: { authors: expressions } },
+      });
+
+      const [prop] = result.props;
+      expect(prop.derivedType).toBe('contentEntityReference');
+      expect(prop.type).toBe('object');
+      expect(prop.allowMultiple).toBe(true);
+      expect(prop.$ref).toBe(CONTENT_ENTITY_REFERENCE_REF);
+      expect(prop['x-allowed-entity-type-id']).toBe('node');
+      expect(prop['x-allowed-bundle']).toBe('article');
+      expect(prop.entityFieldExpressions).toEqual(expressions);
+      expect(prop.example).toEqual([]);
+      expect(prop.valueMode).toBe(expectedValueMode);
+      expect(prop.limitedCount).toBe(expectedLimitedCount);
+
+      // The `x-allowed-*` keys are not written back: the server adds them.
+      expect(serializeProps(result.props)).toEqual({
+        authors: serializedProp,
+      });
+      expect(
+        serializeDataDependencies(result.props, result.dataDependencies),
+      ).toEqual({ entityFields: { authors: expressions } });
+    });
+  });
+});
+
+describe('serializeRequired / deserializeRequired', () => {
+  const props = [
+    { id: 'id-1', name: 'First Name' },
+    { id: 'id-2', name: 'Last Name' },
+    { id: 'id-3', name: 'Email Address' },
+    // Unnamed prop is not valid yet and should be ignored.
+    { id: 'id-4', name: '' },
+  ];
+
+  describe('serializeRequired', () => {
+    it('maps required IDs to prop machine names', () => {
+      expect(serializeRequired(props, ['id-1', 'id-3'])).toEqual([
+        'firstName',
+        'emailAddress',
+      ]);
+    });
+
+    it('returns an empty array when nothing is required', () => {
+      expect(serializeRequired(props, [])).toEqual([]);
+    });
+
+    it('ignores required IDs for props without a name', () => {
+      expect(serializeRequired(props, ['id-4'])).toEqual([]);
+    });
+
+    it('ignores unknown required IDs', () => {
+      expect(serializeRequired(props, ['does-not-exist'])).toEqual([]);
+    });
+
+    it('de-duplicates machine names that collide', () => {
+      const collidingProps = [
+        { id: 'id-1', name: 'Full name' },
+        { id: 'id-2', name: 'full name' },
+      ];
+      expect(serializeRequired(collidingProps, ['id-1', 'id-2'])).toEqual([
+        'fullName',
+      ]);
+    });
+  });
+
+  describe('deserializeRequired', () => {
+    it('maps required machine names back to prop IDs', () => {
+      expect(deserializeRequired(props, ['firstName', 'emailAddress'])).toEqual(
+        ['id-1', 'id-3'],
+      );
+    });
+
+    it('returns an empty array when nothing is required', () => {
+      expect(deserializeRequired(props, [])).toEqual([]);
+    });
+
+    it('returns an empty array when required names is undefined', () => {
+      expect(deserializeRequired(props, undefined)).toEqual([]);
+    });
+
+    it('ignores names that do not match any prop', () => {
+      expect(deserializeRequired(props, ['nonExistent'])).toEqual([]);
+    });
+  });
+
+  it('round-trips required props (serialize then deserialize)', () => {
+    const requiredIds = ['id-2', 'id-3'];
+    const names = serializeRequired(props, requiredIds);
+    expect(deserializeRequired(props, names)).toEqual(requiredIds);
   });
 });

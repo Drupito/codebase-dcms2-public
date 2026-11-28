@@ -7,6 +7,7 @@ namespace Drupal\Tests\canvas\Functional\Update;
 use Drupal\canvas\Entity\ContentTemplate;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\IgnoreDeprecations;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests Content Template Dynamic Prop Sources To Entity Field Prop Sources Update.
@@ -19,6 +20,7 @@ use PHPUnit\Framework\Attributes\IgnoreDeprecations;
  */
 #[Group('canvas')]
 #[IgnoreDeprecations]
+#[RunTestsInSeparateProcesses]
 final class ContentTemplateDynamicPropSourcesToEntityFieldPropSourcesUpdateTest extends CanvasUpdatePathTestBase {
 
   protected $defaultTheme = 'stark';
@@ -34,7 +36,14 @@ final class ContentTemplateDynamicPropSourcesToEntityFieldPropSourcesUpdateTest 
   }
 
   public function test(): void {
-    $this->expectDeprecation(self::EXPECT_DEPRECATION_3566701);
+    // expectUserDeprecationMessage() needs Drupal 11.4, and Drupal 12 removed
+    // expectDeprecation().
+    if (version_compare(\Drupal::VERSION, '11.4', '>=')) {
+      $this->expectUserDeprecationMessage(self::EXPECT_DEPRECATION_3566701);
+    }
+    else {
+      $this->expectDeprecation(self::EXPECT_DEPRECATION_3566701);
+    }
 
     $raw_inputs_for_first_component_instance = ContentTemplate::load('node.page.full')
       ?->getComponentTree()

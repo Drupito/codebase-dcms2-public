@@ -46,6 +46,43 @@ class AssetLibraryStorageTest extends CanvasKernelTestBase {
     $this->assertGeneratedFiles($asset_library);
   }
 
+  /**
+   * Tests that missing files are regenerated when library info is rebuilt.
+   *
+   * @legacy-covers \Drupal\canvas\Hook\LibraryHooks::libraryInfoBuild
+   */
+  public function testMissingFilesAreRegeneratedOnLibraryInfoBuild(): void {
+    $asset_library = AssetLibrary::load(AssetLibrary::GLOBAL_ID);
+    self::assertNotNull($asset_library);
+    $asset_library->set('js', [
+      'original' => 'console.log("hey");',
+      'compiled' => 'console.log("hey");',
+    ]);
+    $asset_library->set('css', [
+      'original' => '.test { display: none; }',
+      'compiled' => '.test { display: none; }',
+    ]);
+    $asset_library->save();
+    $css_path = $asset_library->getCssPath();
+    $js_path = $asset_library->getJsPath();
+    self::assertFileExists($css_path);
+    self::assertFileExists($js_path);
+
+    // Simulate the config having been moved to an environment without the
+    // generated files.
+    unlink($css_path);
+    unlink($js_path);
+    self::assertFileDoesNotExist($css_path);
+    self::assertFileDoesNotExist($js_path);
+
+    // Rebuilding library info (as happens after a cache clear) restores them.
+    $this->container->get('library.discovery')->clear();
+    $this->container->get('library.discovery')->getLibrariesByExtension('canvas');
+    self::assertFileExists($css_path);
+    self::assertFileExists($js_path);
+    self::assertSame('.test { display: none; }', file_get_contents($css_path));
+  }
+
   protected function assertGeneratedFiles(CanvasAssetInterface $entity): void {
     $this->assertTrue($entity->isNew());
 

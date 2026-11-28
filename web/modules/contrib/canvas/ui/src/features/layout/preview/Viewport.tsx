@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router';
 
 import { useAppDispatch, useAppSelector } from '@/app/hooks';
+import { buildColorStyles } from '@/features/brandKit/colorCss';
+import { BRAND_KIT_ID } from '@/features/brandKit/constants';
 import IframeSwapper from '@/features/layout/preview/IframeSwapper';
 import PreviewProgress from '@/features/layout/preview/PreviewProgress';
 import ViewportOverlay from '@/features/layout/previewOverlay/ViewportOverlay';
@@ -15,6 +17,7 @@ import {
 } from '@/features/ui/uiSlice';
 import { useComponentHtmlMap } from '@/hooks/useComponentHtmlMap';
 import useSyncIframeHeightToContent from '@/hooks/useSyncIframeHeightToContent';
+import { useGetBrandKitQuery } from '@/services/brandKit';
 
 import styles from './Preview.module.css';
 
@@ -33,6 +36,7 @@ export interface ViewportProps {
 const Viewport: React.FC<ViewportProps> = (props) => {
   const { frameSrcDoc, isFetching } = props;
   const [isReloading, setIsReloading] = useState(true);
+  const [inPlaceUpdates, setInPlaceUpdates] = useState(0);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const previewContainerRef = useRef<HTMLDivElement>(null);
   const dispatch = useAppDispatch();
@@ -45,6 +49,14 @@ const Viewport: React.FC<ViewportProps> = (props) => {
       ? NON_FULL_VIEW_MODE_MIN_HEIGHT
       : viewportMinHeight;
   useComponentHtmlMap(iframeRef.current);
+  // Mirror live Brand kit colors to the preview. This subscription
+  // ensures optimistic cache updates aren't lost when the editor panel
+  // unmounts.
+  const { data: brandKit } = useGetBrandKitQuery(BRAND_KIT_ID);
+  const brandKitColorStyles = useMemo(
+    () => buildColorStyles(brandKit?.colors),
+    [brandKit?.colors],
+  );
 
   useSyncIframeHeightToContent(
     iframeRef.current,
@@ -52,11 +64,13 @@ const Viewport: React.FC<ViewportProps> = (props) => {
     effectiveMinHeight,
   );
 
+  // An in-place update completes without changing either loading flag, so it
+  // re-runs this effect through its own counter.
   useEffect(() => {
     if (!isFetching && !isReloading) {
       dispatch(unsetUpdatingComponent());
     }
-  }, [dispatch, isFetching, isReloading]);
+  }, [dispatch, isFetching, isReloading, inPlaceUpdates]);
 
   useEffect(() => {
     const iframe = iframeRef.current;
@@ -83,7 +97,9 @@ const Viewport: React.FC<ViewportProps> = (props) => {
       <IframeSwapper
         ref={iframeRef}
         srcDocument={frameSrcDoc}
+        headStyles={brandKitColorStyles}
         setIsReloading={setIsReloading}
+        setInPlaceUpdates={setInPlaceUpdates}
         interactive={editorFrameMode === EditorFrameMode.INTERACTIVE}
       />
       {editorFrameMode === EditorFrameMode.EDIT && (

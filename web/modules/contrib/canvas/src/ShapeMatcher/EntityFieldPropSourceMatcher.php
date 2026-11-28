@@ -9,6 +9,7 @@ use Drupal\canvas\JsonSchemaInterpreter\JsonSchemaStringFormat;
 use Drupal\canvas\JsonSchemaInterpreter\JsonSchemaType;
 use Drupal\canvas\Plugin\ComponentPluginManager;
 use Drupal\canvas\Plugin\Validation\Constraint\UriConstraint;
+use Drupal\canvas\Plugin\Validation\Constraint\UriSchemeConstraint;
 use Drupal\canvas\Plugin\Validation\Constraint\UriTargetFileExtensionsConstraint;
 use Drupal\canvas\Plugin\Validation\Constraint\UriTargetMediaTypeConstraint;
 use Drupal\canvas\PropExpressions\StructuredData\EntityFieldBasedPropExpressionInterface;
@@ -111,7 +112,7 @@ use Symfony\Component\Validator\Constraint;
 final class EntityFieldPropSourceMatcher {
 
   /**
-   * @var array<lowercase-string, array{class: class-string, exceptions: array<array>}>
+   * @var array<lowercase-string, array{class: class-string, allowed: array<array>}>
    */
   public const IGNORE_FIELD_TYPES = [
     // The `decimal` field type is impossible to match, because it is impossible
@@ -120,11 +121,11 @@ final class EntityFieldPropSourceMatcher {
     // explicitly states "Ideal for exact counts and measures".See
     // https://stackoverflow.com/a/38357877.
     // @todo Consider mapping these to `type: number` in https://www.drupal.org/i/3549936, but accept data loss OR only match it if the decimal field is configured with a low enough level of precision. The most common case is precision=2, which would likely be safe?
-    'decimal' => ['class' => DecimalItem::class, 'exceptions' => []],
+    'decimal' => ['class' => DecimalItem::class, 'allowed' => []],
     // JSON Schema has no way to represent language codes, plus this is not a
     // common need in components.
     // @todo Consider matching against `type: string, pattern: …` in https://www.drupal.org/i/3549939
-    'language' => ['class' => LanguageItem::class, 'exceptions' => []],
+    'language' => ['class' => LanguageItem::class, 'allowed' => []],
     // The `list` field types allows each field instance to define its own set
     // of possible values. The probability of this exactly matching the explicit
     // inputs (i.e. the prop shape's `enum`) for a component is astronomical.
@@ -132,7 +133,7 @@ final class EntityFieldPropSourceMatcher {
       'class' => ListFloatItem::class,
       // Allow matching against a prop that accepts ANY floating point number.
       // (No restrictions, such as `minimum`, `multipleOf` …)
-      'exceptions' => [
+      'allowed' => [
         ['type' => 'number'],
       ],
     ],
@@ -140,7 +141,7 @@ final class EntityFieldPropSourceMatcher {
       'class' => ListIntegerItem::class,
       // Allow matching against a prop that accepts ANY integer or floating
       // point number. (No restrictions, such as `minimum`, `multipleOf` …)
-      'exceptions' => [
+      'allowed' => [
         ['type' => 'integer'],
         ['type' => 'number'],
       ],
@@ -148,15 +149,41 @@ final class EntityFieldPropSourceMatcher {
     // The `map` field type has no widget, is broken, and is hidden in the UI.
     // @see https://www.drupal.org/node/2563843
     // @see \Drupal\Core\Field\Plugin\Field\FieldType\MapItem
-    'map' => ['class' => MapItem::class, 'exceptions' => []],
+    'map' => ['class' => MapItem::class, 'allowed' => []],
     // The `password` field type can never contain data that could be reasonably
     // displayed in a component instance.
     // @see \Drupal\Core\Field\Plugin\Field\FieldType\PasswordItem
-    'password' => ['class' => PasswordItem::class, 'exceptions' => []],
+    'password' => ['class' => PasswordItem::class, 'allowed' => []],
     // JSON Schema has no way to represent telephone numbers codes, plus this is
     // not a common need in components.
     // @todo Consider adding a computed `tel_uri` property in https://www.drupal.org/i/3549940 to expose this as a `tel:…` URI, which then would be matchable against `type: string, format: uri, x-allowed-schemes: [tel]`
-    'telephone' => ['class' => TelephoneItem::class, 'exceptions' => []],
+    'telephone' => ['class' => TelephoneItem::class, 'allowed' => []],
+  ];
+
+  /**
+   * Field types to exclude from matching, identified by field type ID string.
+   *
+   * Used for field types that belong in IGNORE_FIELD_TYPES conceptually, but
+   * whose field item class cannot be referenced from this namespace per the
+   * `phpat.shapeMatcher` architecture rule.
+   *
+   * @var array<lowercase-string, array{allowed: array<array>}>
+   *
+   * @see \Drupal\Core\Field\FieldDefinitionInterface::getType()
+   */
+  public const IGNORE_FIELD_TYPES_BY_ID = [
+    // The `list_string` field type lets each field instance define its own set
+    // of allowed values. A component prop's `enum` is defined independently by
+    // the component author — the two enumerations have no relationship, so a
+    // match would be meaningless. Only a prop that accepts any string (no enum
+    // or other constraints) is a legitimate match.
+    'list_string' => [
+      // Allow matching a prop that accepts any string, with no enum or other
+      // constraints.
+      'allowed' => [
+        ['type' => 'string'],
+      ],
+    ],
   ];
 
   public function __construct(
@@ -267,7 +294,7 @@ final class EntityFieldPropSourceMatcher {
    *   A list of object matches, which are either:
    *   - a FieldPropExpression with `propName: 'entity'`, if this is a
    *     content-entity-reference shape and a host-entity reference field
-   *     targets the allowed entity type + bundle
+   *     targets the allowed entity type + bundle, with a matching cardinality
    *   - a FieldObjectPropsExpression, if the data is available directly in a
    *     field of the given entity type + bundle
    *   - a ReferenceFieldPropExpression that points to a
@@ -433,7 +460,7 @@ final class EntityFieldPropSourceMatcher {
     return [
       ...$matches_references,
       ...$matches,
-      ...self::matchContentEntityReferenceShape($entity_data_definition, $schema),
+      ...self::matchContentEntityReferenceShape($entity_data_definition, $schema, $cardinality_in_json_schema),
       ...$this->matchDocumentShapeToMediaTypes($entity_data_definition, $levels_to_recurse, $is_required_in_json_schema, $schema, $cardinality_in_json_schema),
     ];
   }
@@ -672,13 +699,23 @@ final class EntityFieldPropSourceMatcher {
     $field_definitions = $this->recurseDataDefinitionInterface($entity_data_definition);
     foreach ($field_definitions as $field_definition) {
       \assert($field_definition instanceof FieldDefinitionInterface);
-      foreach (self::IGNORE_FIELD_TYPES as ['class' => $field_type_class, 'exceptions' => $allowed_schemas]) {
+      foreach (self::IGNORE_FIELD_TYPES as ['class' => $field_type_class, 'allowed' => $allowed_schemas]) {
         // DO NOT ignore the field type if it's one of a carefully selected set
-        // of exceptions.
+        // of allowed schemas.
         if (\in_array($schema, $allowed_schemas, TRUE)) {
           continue;
         }
         if (is_a($field_definition->getItemDefinition()->getClass(), $field_type_class, TRUE)) {
+          continue 2;
+        }
+      }
+      foreach (self::IGNORE_FIELD_TYPES_BY_ID as $field_type_id => ['allowed' => $allowed_schemas]) {
+        // DO NOT ignore the field type if it's one of a carefully selected set
+        // of allowed schemas.
+        if (\in_array($schema, $allowed_schemas, TRUE)) {
+          continue;
+        }
+        if ($field_definition->getType() === $field_type_id) {
           continue 2;
         }
       }
@@ -689,24 +726,8 @@ final class EntityFieldPropSourceMatcher {
         TRUE => $field_definition->getCardinality(),
         FALSE => $field_definition->getFieldStorageDefinition()->getCardinality(),
       };
-      if ($cardinality_in_json_schema !== $field_cardinality) {
-        // For finite cardinalities, we can still allow a lower cardinality (>1)
-        // field instance to be matched with a higher cardinality JSON schema.
-        // For example: a `maxItems: 20` component prop could be populated by a
-        // field instance with cardinality 5. But a single-cardinality field
-        // would not make sense, because it's no longer an array.
-        // All other cases would result in problematic UX.
-        // @todo consider allowing/supporting (but needs UX to be designed first to disambiguate the cardinality mismatch) in https://www.drupal.org/i/3522718:
-        // 1. JSON schema cardinality `unlimited`, field cardinality 1–N =>
-        //    would mean only partially populating an array;
-        // 2. JSON schema cardinality `1-N`, field cardinality `unlimited` =>
-        //    would mean some structured data values would not be visible; the
-        //    content author would need to either be informed only the first N
-        //    would be visible, or they'd need to be able to pick specific
-        //    values.
-        if (!($field_cardinality > 1 && $cardinality_in_json_schema > $field_cardinality)) {
-          continue;
-        }
+      if (!self::fieldCardinalityMatchesJsonSchemaCardinality($field_cardinality, $cardinality_in_json_schema)) {
+        continue;
       }
       $properties = $this->recurseDataDefinitionInterface($field_definition);
       foreach ($properties as $property_name => $property_definition) {
@@ -813,10 +834,9 @@ final class EntityFieldPropSourceMatcher {
             // @phpstan-ignore-next-line argument.type
             && is_a(FieldItemAnalyzer::getReferenceDependency($property_definition)->getFieldDefinition()->getItemDefinition()->getClass(), FileUriItem::class, TRUE);
 
-          // If either of those are true, the File entity's `FileExtension`
-          // constraint must be reflected at the field property level to allow
-          // for correct shape matching.
-          // @todo also update the stream wrappers allowed (in the `UriScheme` constraint) based on file field storage settings
+          // If either of those are true, the File entity's `FileExtension` and
+          // `UriScheme` constraints must be reflected at the field property
+          // level to allow for correct shape matching.
           $file_entity_constraints = match (TRUE) {
             $is_file_uri_field => $entity_data_definition->getConstraints(),
             // @phpstan-ignore-next-line argument.type
@@ -848,6 +868,17 @@ final class EntityFieldPropSourceMatcher {
               $transformed_property_data_definition->addConstraint(UriTargetFileExtensionsConstraint::PLUGIN_ID, [
                 'allowedExtensions' => \array_values(\array_filter(explode(' ', $file_entity_constraints['FileExtension']['extensions']))),
               ]);
+              $property_definition = $transformed_property_data_definition;
+            }
+            // Narrow the raw stored URI's `UriScheme` to the scheme the
+            // referencing file field is configured to store to. Only the stored
+            // `value` uses a stream-wrapper scheme; the computed `url` (and
+            // image `src`) properties are browser URLs and keep their own
+            // `http`/`https` constraint.
+            // @see \Drupal\canvas\Plugin\Field\FieldTypeOverride\FileUriItemOverride
+            if ($property_name === 'value' && \array_key_exists('UriScheme', $file_entity_constraints)) {
+              $transformed_property_data_definition = clone $property_definition;
+              $transformed_property_data_definition->addConstraint(UriSchemeConstraint::PLUGIN_ID, $file_entity_constraints['UriScheme']);
               $property_definition = $transformed_property_data_definition;
             }
           }
@@ -1013,14 +1044,32 @@ final class EntityFieldPropSourceMatcher {
    * defined by that schema definition and is preserved by `PropShape` through
    * resolution, so its presence is a sufficient identifier.
    *
+   * The cardinality must match strictly, with the same rule as for scalar
+   * props:
+   * - A single reference matches only single-cardinality reference fields.
+   * - A list of references matches only multiple-cardinality reference fields
+   *   that fit in the list. A field with cardinality N fits a list with
+   *   `maxItems` N or more. An unlimited field fits only a list without
+   *   `maxItems`.
+   * Thus, the prop can always show all values of a matched field.
+   *
+   * PropSourceSuggester gives these matches to the page builder UI as
+   * suggestions.
+   *
    * @param \Drupal\Core\Entity\TypedData\EntityDataDefinitionInterface $entity_data_definition
    *   The host entity type + bundle data definition.
    * @param array<string, mixed> $schema
    *   The resolved JSON schema for the prop. When `x-allowed-entity-type-id`
    *   is present, MUST also contain `x-allowed-bundle` if the target entity
    *   type has bundles; absent only for bundle-less target entity types (the
-   *   rule is enforced already by the metadata requirements).
+   *   rule is enforced already by the metadata requirements). For a list of
+   *   references, this is the schema of its `items`.
+   * @param \Drupal\Core\Field\FieldStorageDefinitionInterface::CARDINALITY_UNLIMITED|int<1, max> $cardinality_in_json_schema
+   *   The cardinality of the prop: 1 for a single reference. For a list of
+   *   references, its `maxItems`, or unlimited if `maxItems` is absent.
    *
+   * @see ::fieldCardinalityMatchesJsonSchemaCardinality()
+   * @see \Drupal\canvas\ShapeMatcher\PropSourceSuggester
    * @see \Drupal\canvas\ComponentMetadataRequirementsChecker
    * @see \Drupal\canvas\JsonSchemaInterpreter\JsonSchemaObjectRef::ContentEntityReference
    * @see \Drupal\canvas\Entity\JavaScriptComponent::getContentEntityReferenceProps()
@@ -1028,7 +1077,7 @@ final class EntityFieldPropSourceMatcher {
    * @return list<\Drupal\canvas\PropExpressions\StructuredData\FieldPropExpression>
    *   Matched reference field expressions.
    */
-  private static function matchContentEntityReferenceShape(EntityDataDefinitionInterface $entity_data_definition, array $schema): array {
+  private static function matchContentEntityReferenceShape(EntityDataDefinitionInterface $entity_data_definition, array $schema, int $cardinality_in_json_schema): array {
     if (!\array_key_exists('x-allowed-entity-type-id', $schema)) {
       return [];
     }
@@ -1038,9 +1087,15 @@ final class EntityFieldPropSourceMatcher {
 
     $field_definitions = $entity_data_definition->getPropertyDefinitions();
     // @phpstan-ignore argument.type
-    $matches = \array_filter($field_definitions, function (FieldDefinitionInterface $field_definition) use ($json_schema_target_entity_type_id, $json_schema_target_bundle): bool {
+    $matches = \array_filter($field_definitions, function (FieldDefinitionInterface $field_definition) use ($json_schema_target_entity_type_id, $json_schema_target_bundle, $cardinality_in_json_schema): bool {
       // Only consider entity reference fields.
       if (!is_subclass_of($field_definition->getClass(), EntityReferenceFieldItemListInterface::class, TRUE)) {
+        return FALSE;
+      }
+
+      // The field cardinality must match the prop cardinality.
+      $field_cardinality = $field_definition->getFieldStorageDefinition()->getCardinality();
+      if (!self::fieldCardinalityMatchesJsonSchemaCardinality($field_cardinality, $cardinality_in_json_schema)) {
         return FALSE;
       }
 
@@ -1085,6 +1140,44 @@ final class EntityFieldPropSourceMatcher {
       ),
       $matches,
     ));
+  }
+
+  /**
+   * Checks if a field cardinality matches the cardinality of a prop.
+   *
+   * Scalar props and content-entity-reference props use this same rule.
+   *
+   * @param int $field_cardinality
+   *   The cardinality of the field storage.
+   * @param \Drupal\Core\Field\FieldStorageDefinitionInterface::CARDINALITY_UNLIMITED|int<1, max> $cardinality_in_json_schema
+   *   The cardinality of the prop: 1 if it is not an array. For an array, its
+   *   `maxItems`, or unlimited if `maxItems` is absent.
+   *
+   * @return bool
+   *   TRUE if the field can supply the values of the prop, FALSE otherwise.
+   *
+   * @see ::matchEntityPropsForScalar()
+   * @see ::matchContentEntityReferenceShape()
+   */
+  private static function fieldCardinalityMatchesJsonSchemaCardinality(int $field_cardinality, int $cardinality_in_json_schema): bool {
+    if ($cardinality_in_json_schema === $field_cardinality) {
+      return TRUE;
+    }
+    // For finite cardinalities, we can still allow a lower cardinality (>1)
+    // field instance to be matched with a higher cardinality JSON schema.
+    // For example: a `maxItems: 20` component prop could be populated by a
+    // field instance with cardinality 5. But a single-cardinality field
+    // would not make sense, because it's no longer an array.
+    // All other cases would result in problematic UX.
+    // @todo consider allowing/supporting (but needs UX to be designed first to disambiguate the cardinality mismatch) in https://www.drupal.org/i/3522718:
+    // 1. JSON schema cardinality `unlimited`, field cardinality 1–N =>
+    //    would mean only partially populating an array;
+    // 2. JSON schema cardinality `1-N`, field cardinality `unlimited` =>
+    //    would mean some structured data values would not be visible; the
+    //    content author would need to either be informed only the first N
+    //    would be visible, or they'd need to be able to pick specific
+    //    values.
+    return $field_cardinality > 1 && $cardinality_in_json_schema > $field_cardinality;
   }
 
   private static function dataDefinitionMatchesPrimitiveType(DataDefinitionInterface $data_definition, JsonSchemaType $json_schema_primitive_type, bool $is_required_in_json_schema): bool {
@@ -1387,6 +1480,14 @@ final class EntityFieldPropSourceMatcher {
       ]);
       \assert($field_item instanceof FileItem);
       $target->addConstraint('FileExtension', $field_item->getUploadValidators()['FileExtension']);
+      // Carry the field's configured storage location so the stored file URI's
+      // `UriScheme` constraint can be narrowed to it during matching: a field
+      // that stores to `private://` should only match files stored privately.
+      // @see \Drupal\file\Plugin\Field\FieldType\FileItem::defaultStorageSettings()
+      $uri_scheme = $field_definition->getSetting('uri_scheme');
+      if (\is_string($uri_scheme) && $uri_scheme !== '') {
+        $target->addConstraint(UriSchemeConstraint::PLUGIN_ID, ['allowedSchemes' => [$uri_scheme]]);
+      }
     }
     return $target;
   }

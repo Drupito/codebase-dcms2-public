@@ -16,6 +16,7 @@ use Drupal\Core\Entity\EntityTypeBundleInfoInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\FieldableEntityInterface;
 use Drupal\Core\Entity\TypedData\EntityDataDefinition;
+use Drupal\Core\Field\FieldStorageDefinitionInterface;
 use Drupal\field\Entity\FieldConfig;
 use Drupal\field\Entity\FieldStorageConfig;
 use Drupal\link\LinkItemInterface;
@@ -104,6 +105,14 @@ class EntityFieldPropSourceMatcherTest extends PropSourceMatcherTestBase {
     ],
     // The typical example; with a variety of field types.
     'entity:node:foo' => [
+      'type=array&items[type]=integer' => ['sourceType' => PropSource::EntityField->value, 'expression' => 'ℹ︎␜entity:node:foo␝many_from_an_integer_list␞␟value'],
+      'type=array&items[type]=integer&minItems=1' => ['sourceType' => PropSource::EntityField->value, 'expression' => 'ℹ︎␜entity:node:foo␝many_from_an_integer_list␞␟value'],
+      'type=array&items[type]=number' => [
+        ['sourceType' => PropSource::EntityField->value, 'expression' => 'ℹ︎␜entity:node:foo␝many_from_a_float_list␞␟value'],
+        ['sourceType' => PropSource::EntityField->value, 'expression' => 'ℹ︎␜entity:node:foo␝many_from_an_integer_list␞␟value'],
+      ],
+      'type=array&items[type]=string' => ['sourceType' => PropSource::EntityField->value, 'expression' => 'ℹ︎␜entity:node:foo␝many_from_a_string_list␞␟label'],
+      'type=array&items[type]=string&minItems=1' => ['sourceType' => PropSource::EntityField->value, 'expression' => 'ℹ︎␜entity:node:foo␝many_from_a_string_list␞␟label'],
       'type=boolean!optional' => [
         ['sourceType' => PropSource::EntityField->value, 'expression' => 'ℹ︎␜entity:node:foo␝default_langcode␞␟value'],
         ['sourceType' => PropSource::EntityField->value, 'expression' => 'ℹ︎␜entity:node:foo␝field_silly_image␞␟entity␜␜entity:file␝status␞␟value'],
@@ -215,7 +224,6 @@ class EntityFieldPropSourceMatcherTest extends PropSourceMatcherTestBase {
       'type=string&$ref=json-schema-definitions://canvas.module/color' => [
         ['sourceType' => PropSource::EntityField->value, 'expression' => 'ℹ︎␜entity:node:foo␝marketing_docs␞␟entity␜␜entity:media␝name␞␟value'],
         ['sourceType' => PropSource::EntityField->value, 'expression' => 'ℹ︎␜entity:node:foo␝media_video_field␞␟entity␜␜entity:media␝name␞␟value'],
-        ['sourceType' => PropSource::EntityField->value, 'expression' => 'ℹ︎␜entity:node:foo␝one_from_an_string_list␞␟label'],
         ['sourceType' => PropSource::EntityField->value, 'expression' => 'ℹ︎␜entity:node:foo␝title␞␟value'],
       ],
       'type=string&$ref=json-schema-definitions://canvas.module/color!optional' => [
@@ -847,6 +855,66 @@ class EntityFieldPropSourceMatcherTest extends PropSourceMatcherTestBase {
       'field_type' => 'list_string',
       'required' => TRUE,
     ])->save();
+    FieldStorageConfig::create([
+      'field_name' => 'many_from_a_string_list',
+      'entity_type' => 'node',
+      'type' => 'list_string',
+      'cardinality' => FieldStorageDefinitionInterface::CARDINALITY_UNLIMITED,
+      'settings' => [
+        'allowed_values' => [
+          'first_key' => 'First Value',
+          'second_key' => 'Second Value',
+        ],
+      ],
+    ])->save();
+    FieldConfig::create([
+      'label' => 'Many pre-defined strings',
+      'field_name' => 'many_from_a_string_list',
+      'entity_type' => 'node',
+      'bundle' => 'foo',
+      'field_type' => 'list_string',
+      'required' => TRUE,
+    ])->save();
+    FieldStorageConfig::create([
+      'field_name' => 'many_from_an_integer_list',
+      'entity_type' => 'node',
+      'type' => 'list_integer',
+      'cardinality' => FieldStorageDefinitionInterface::CARDINALITY_UNLIMITED,
+      'settings' => [
+        'allowed_values' => [
+          0 => 'Zero',
+          1 => 'One',
+        ],
+      ],
+    ])->save();
+    FieldConfig::create([
+      'label' => 'Many pre-defined integers',
+      'field_name' => 'many_from_an_integer_list',
+      'entity_type' => 'node',
+      'bundle' => 'foo',
+      'field_type' => 'list_integer',
+      'required' => TRUE,
+    ])->save();
+    FieldStorageConfig::create([
+      'field_name' => 'many_from_a_float_list',
+      'entity_type' => 'node',
+      'type' => 'list_float',
+      'cardinality' => FieldStorageDefinitionInterface::CARDINALITY_UNLIMITED,
+      'settings' => [
+        'allowed_values' => [
+          '1.5' => 'One point five',
+          '2.5' => 'Two point five',
+        ],
+      ],
+    ])->save();
+    FieldConfig::create([
+      'label' => 'Many pre-defined floats',
+      'field_name' => 'many_from_a_float_list',
+      'entity_type' => 'node',
+      'bundle' => 'foo',
+      'field_type' => 'list_float',
+      'required' => TRUE,
+    ])->save();
   }
 
   /**
@@ -908,6 +976,9 @@ class EntityFieldPropSourceMatcherTest extends PropSourceMatcherTestBase {
    *
    * @param array<string, string> $constraints
    *   The `x-allowed-entity-type-id` (and optionally `x-allowed-bundle`).
+   * @param array{type?: 'array', maxItems?: int<2, max>} $list_schema
+   *   Empty for a single content-entity-reference prop. Otherwise, the
+   *   array-level keys of a list of content-entity-references prop.
    * @param list<string> $expected_present
    *   Host-entity reference field names that MUST be matched.
    * @param list<string> $expected_absent
@@ -916,7 +987,7 @@ class EntityFieldPropSourceMatcherTest extends PropSourceMatcherTestBase {
    * @see \Drupal\canvas\ShapeMatcher\EntityFieldPropSourceMatcher::matchContentEntityReferenceShape()
    */
   #[DataProvider('provideContentEntityReferencePropMatches')]
-  public function testContentEntityReferencePropMatching(array $constraints, array $expected_present, array $expected_absent): void {
+  public function testContentEntityReferencePropMatching(array $constraints, array $list_schema, array $expected_present, array $expected_absent): void {
     // Referenceable bundles for the bundled target cases.
     NodeType::create(['type' => 'article', 'name' => 'Article'])->save();
     NodeType::create(['type' => 'news_item', 'name' => 'News item'])->save();
@@ -927,13 +998,21 @@ class EntityFieldPropSourceMatcherTest extends PropSourceMatcherTestBase {
     // - field_ref_news     → node:news_item            (bundled, news_item-only)
     // - field_ref_multi    → node:[article, news_item] (bundled, multi-bundle)
     // - field_ref_any_node → node                      (no target_bundles)
+    // - field_ref_news_3   → node:news_item            (cardinality 3)
+    // - field_ref_news_all → node:news_item            (unlimited cardinality)
     $this->createEntityReferenceField('node', 'foo', 'field_ref_user', 'Referenced user', 'user', 'default', [], cardinality: 1);
     $this->createEntityReferenceField('node', 'foo', 'field_ref_article', 'Referenced article', 'node', 'default', ['target_bundles' => ['article']], cardinality: 1);
     $this->createEntityReferenceField('node', 'foo', 'field_ref_news', 'Referenced news item', 'node', 'default', ['target_bundles' => ['news_item']], cardinality: 1);
     $this->createEntityReferenceField('node', 'foo', 'field_ref_multi', 'Referenced multi', 'node', 'default', ['target_bundles' => ['article', 'news_item']], cardinality: 1);
     $this->createEntityReferenceField('node', 'foo', 'field_ref_any_node', 'Referenced any node', 'node', 'default', [], cardinality: 1);
+    $this->createEntityReferenceField('node', 'foo', 'field_ref_news_3', 'Referenced news items (3)', 'node', 'default', ['target_bundles' => ['news_item']], cardinality: 3);
+    $this->createEntityReferenceField('node', 'foo', 'field_ref_news_all', 'Referenced news items (all)', 'node', 'default', ['target_bundles' => ['news_item']], cardinality: FieldStorageDefinitionInterface::CARDINALITY_UNLIMITED);
 
-    $prop_shape = PropShape::normalize(JsonSchemaObjectRef::ContentEntityReference->asPropShapeArray() + $constraints);
+    $prop_schema = JsonSchemaObjectRef::ContentEntityReference->asPropShapeArray() + $constraints;
+    if ($list_schema) {
+      $prop_schema = $list_schema + ['items' => $prop_schema];
+    }
+    $prop_shape = PropShape::normalize($prop_schema);
     $matcher = \Drupal::service(EntityFieldPropSourceMatcher::class);
     \assert($matcher instanceof EntityFieldPropSourceMatcher);
     $matches = $matcher->match(FALSE, $prop_shape, 'node', 'foo');
@@ -949,6 +1028,55 @@ class EntityFieldPropSourceMatcherTest extends PropSourceMatcherTestBase {
     foreach ($expected_absent as $field_name) {
       self::assertNotContains($field_name, $matched_field_names, \sprintf('Expected "%s" NOT to be matched.', $field_name));
     }
+  }
+
+  /**
+   * A file field's `uri_scheme` narrows which stored files its shape matches.
+   *
+   * The `stream-wrapper-image-uri` prop shape expects a stored (public) stream
+   * wrapper image URI, matched against a file field's raw `uri` value. Proves
+   * the matcher reflects the referencing file field's configured storage
+   * location into that URI's `UriScheme` constraint: a field that stores to
+   * `private://` must NOT satisfy a `public://`-expecting prop, while an
+   * otherwise identical `public://` field must. Before this, the File entity's
+   * `uri` scheme was hardcoded, so every file field matched regardless of where
+   * it actually stores its files.
+   *
+   * The `stream-wrapper-image-uri` definition (in schema.json) pins
+   * `x-allowed-schemes` to `["public"]`.
+   *
+   * @see \Drupal\canvas\ShapeMatcher\EntityFieldPropSourceMatcher::getConstrainedTargetDefinition()
+   */
+  public function testFileFieldUriSchemeNarrowsMatching(): void {
+    // Two image fields that differ ONLY in where they store their files.
+    foreach (['field_public_photo' => 'public', 'field_private_photo' => 'private'] as $field_name => $uri_scheme) {
+      FieldStorageConfig::create([
+        'entity_type' => 'node',
+        'field_name' => $field_name,
+        'type' => 'image',
+        'cardinality' => 1,
+        'settings' => ['uri_scheme' => $uri_scheme],
+      ])->save();
+      FieldConfig::create([
+        'entity_type' => 'node',
+        'field_name' => $field_name,
+        'bundle' => 'foo',
+      ])->save();
+    }
+
+    $prop_shape = PropShape::normalize([
+      'type' => 'string',
+      '$ref' => 'json-schema-definitions://canvas.module/stream-wrapper-image-uri',
+    ]);
+    $matcher = \Drupal::service(EntityFieldPropSourceMatcher::class);
+    \assert($matcher instanceof EntityFieldPropSourceMatcher);
+    $matched_field_names = \array_map(
+      fn (EntityFieldPropSource $s): string => $s->expression->getFieldName(),
+      $matcher->match(FALSE, $prop_shape, 'node', 'foo'),
+    );
+
+    self::assertContains('field_public_photo', $matched_field_names, 'A public:// image field should satisfy a public-scheme stream-wrapper URI prop.');
+    self::assertNotContains('field_private_photo', $matched_field_names, 'A private:// image field must NOT satisfy a public-scheme stream-wrapper URI prop.');
   }
 
   /**
@@ -1004,6 +1132,60 @@ class EntityFieldPropSourceMatcherTest extends PropSourceMatcherTestBase {
     self::assertSame([], \array_filter($expressions, fn (string $e): bool => \str_contains($e, 'field_zip_download')));
   }
 
+  public function testMultiValuedStringListMatchesArrayOfStrings(): void {
+    $matcher = \Drupal::service(EntityFieldPropSourceMatcher::class);
+    \assert($matcher instanceof EntityFieldPropSourceMatcher);
+    $prop_shape = PropShape::normalize([
+      'type' => 'array',
+      'items' => ['type' => 'string'],
+      'minItems' => 1,
+    ]);
+
+    $matches = \array_map(
+      fn (EntityFieldPropSource $s): string => (string) $s->expression,
+      $matcher->match(TRUE, $prop_shape, 'node', 'foo'),
+    );
+
+    self::assertNotEmpty(\array_filter(
+      $matches,
+      fn (string $match): bool => \str_starts_with($match, 'ℹ︎␜entity:node:foo␝many_from_a_string_list␞␟')
+    ));
+  }
+
+  public function testMultiValuedIntegerListMatchesArrayOfIntegers(): void {
+    $matcher = \Drupal::service(EntityFieldPropSourceMatcher::class);
+    \assert($matcher instanceof EntityFieldPropSourceMatcher);
+    $prop_shape = PropShape::normalize([
+      'type' => 'array',
+      'items' => ['type' => 'integer'],
+      'minItems' => 1,
+    ]);
+
+    $matches = \array_map(
+      fn (EntityFieldPropSource $s): string => (string) $s->expression,
+      $matcher->match(TRUE, $prop_shape, 'node', 'foo'),
+    );
+
+    self::assertContains('ℹ︎␜entity:node:foo␝many_from_an_integer_list␞␟value', $matches);
+  }
+
+  public function testMultiValuedFloatListMatchesArrayOfNumbers(): void {
+    $matcher = \Drupal::service(EntityFieldPropSourceMatcher::class);
+    \assert($matcher instanceof EntityFieldPropSourceMatcher);
+    $prop_shape = PropShape::normalize([
+      'type' => 'array',
+      'items' => ['type' => 'number'],
+      'minItems' => 1,
+    ]);
+
+    $matches = \array_map(
+      fn (EntityFieldPropSource $s): string => (string) $s->expression,
+      $matcher->match(TRUE, $prop_shape, 'node', 'foo'),
+    );
+
+    self::assertContains('ℹ︎␜entity:node:foo␝many_from_a_float_list␞␟value', $matches);
+  }
+
   /**
    * Creates a File media type whose source field allows the given extensions.
    */
@@ -1018,8 +1200,9 @@ class EntityFieldPropSourceMatcherTest extends PropSourceMatcherTestBase {
   public static function provideContentEntityReferencePropMatches(): \Generator {
     yield 'bundleless target (user)' => [
       'constraints' => ['x-allowed-entity-type-id' => 'user'],
+      'list_schema' => [],
       'expected_present' => ['field_ref_user'],
-      'expected_absent' => ['field_ref_article', 'field_ref_news', 'field_ref_multi', 'field_ref_any_node'],
+      'expected_absent' => ['field_ref_article', 'field_ref_news', 'field_ref_multi', 'field_ref_any_node', 'field_ref_news_3', 'field_ref_news_all'],
     ];
     // Strict single-bundle equality: only a host field whose referenceable
     // bundles set is exactly `[$x_allowed_bundle]` qualifies. A multi-bundle
@@ -1033,13 +1216,35 @@ class EntityFieldPropSourceMatcherTest extends PropSourceMatcherTestBase {
     // only for bundle-less target entity types (asserted at runtime).
     yield 'bundled target (node:article)' => [
       'constraints' => ['x-allowed-entity-type-id' => 'node', 'x-allowed-bundle' => 'article'],
+      'list_schema' => [],
       'expected_present' => ['field_ref_article'],
-      'expected_absent' => ['field_ref_user', 'field_ref_news', 'field_ref_multi', 'field_ref_any_node'],
+      'expected_absent' => ['field_ref_user', 'field_ref_news', 'field_ref_multi', 'field_ref_any_node', 'field_ref_news_3', 'field_ref_news_all'],
     ];
+    // Strict cardinality: a single prop matches only a cardinality-1 field, and
+    // a list prop matches only a multi-valued field.
+    // @see \Drupal\canvas\ShapeMatcher\EntityFieldPropSourceMatcher::fieldCardinalityMatchesJsonSchemaCardinality()
     yield 'bundled target (node:news_item)' => [
       'constraints' => ['x-allowed-entity-type-id' => 'node', 'x-allowed-bundle' => 'news_item'],
+      'list_schema' => [],
       'expected_present' => ['field_ref_news'],
-      'expected_absent' => ['field_ref_user', 'field_ref_article', 'field_ref_multi', 'field_ref_any_node'],
+      'expected_absent' => ['field_ref_user', 'field_ref_article', 'field_ref_multi', 'field_ref_any_node', 'field_ref_news_3', 'field_ref_news_all'],
+    ];
+    // An unlimited list matches only an unlimited field.
+    // @todo Consider matching an unlimited list prop (no `maxItems`) against fields with a limited cardinality too, not only FieldStorageDefinitionInterface::CARDINALITY_UNLIMITED, in https://www.drupal.org/i/3522718
+    yield 'list of bundled targets (node:news_item), unlimited' => [
+      'constraints' => ['x-allowed-entity-type-id' => 'node', 'x-allowed-bundle' => 'news_item'],
+      'list_schema' => ['type' => 'array'],
+      'expected_present' => ['field_ref_news_all'],
+      'expected_absent' => ['field_ref_user', 'field_ref_article', 'field_ref_news', 'field_ref_multi', 'field_ref_any_node', 'field_ref_news_3'],
+    ];
+    // A list with a maximum matches a field with a lower cardinality. It does
+    // not match an unlimited field: that field can hold more entities than the
+    // list.
+    yield 'list of bundled targets (node:news_item), maxItems 5' => [
+      'constraints' => ['x-allowed-entity-type-id' => 'node', 'x-allowed-bundle' => 'news_item'],
+      'list_schema' => ['type' => 'array', 'maxItems' => 5],
+      'expected_present' => ['field_ref_news_3'],
+      'expected_absent' => ['field_ref_user', 'field_ref_article', 'field_ref_news', 'field_ref_multi', 'field_ref_any_node', 'field_ref_news_all'],
     ];
   }
 

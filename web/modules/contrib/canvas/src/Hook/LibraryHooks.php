@@ -6,13 +6,17 @@ namespace Drupal\canvas\Hook;
 
 use Drupal\canvas\Entity\AssetLibrary;
 use Drupal\canvas\Entity\BrandKit;
+use Drupal\canvas\Entity\CanvasAssetInterface;
 use Drupal\canvas\Entity\JavaScriptComponent;
+use Drupal\canvas\EntityHandlers\CanvasAssetStorage;
 use Drupal\canvas\Version;
 use Drupal\Core\Asset\LibraryDiscoveryParser;
 use Drupal\Core\Config\ConfigFactoryInterface;
+use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Extension\ModuleExtensionList;
 use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\Core\Extension\ThemeHandlerInterface;
+use Drupal\Core\File\Exception\FileException;
 use Drupal\Core\Hook\Attribute\Hook;
 use Drupal\Core\Plugin\Discovery\YamlDiscovery;
 use Drupal\Core\StringTranslation\TranslatableMarkup;
@@ -34,6 +38,7 @@ final class LibraryHooks {
     private readonly ThemeHandlerInterface $themeHandler,
     private readonly ModuleExtensionList $moduleExtensionList,
     private readonly Version $version,
+    private readonly EntityTypeManagerInterface $entityTypeManager,
   ) {
   }
 
@@ -104,6 +109,7 @@ final class LibraryHooks {
     // @see \Drupal\canvas\Entity\AssetLibrary::getAssetLibrary()
     // @see \Drupal\canvas\EntityHandlers\CanvasAssetStorage::generateFiles()
     foreach (AssetLibrary::loadMultiple() as $library_id => $library) {
+      $this->ensureAssetFilesExist($library);
       $library_name = "asset_library." . $library->id();
       // Prod.
       $libraries[$library_name] = [
@@ -132,6 +138,7 @@ final class LibraryHooks {
     // @see \Drupal\canvas\Entity\BrandKit::getAssetLibrary()
     // @see \Drupal\canvas\EntityHandlers\CanvasAssetStorage::generateFiles()
     foreach (BrandKit::loadMultiple() as $brand_kit_id => $brand_kit) {
+      $this->ensureAssetFilesExist($brand_kit);
       $library_name = "brand_kit." . $brand_kit->id();
       // Prod.
       $libraries[$library_name] = [
@@ -150,6 +157,7 @@ final class LibraryHooks {
       if ($component->isExternal() && !$component->hasFallbackImplementation()) {
         continue;
       }
+      $this->ensureAssetFilesExist($component);
       $library_name = "astro_island." . $component_id;
       // Prod.
       if ($component->hasCss()) {
@@ -194,6 +202,34 @@ final class LibraryHooks {
     $libraries['canvas.drupal.dialog']['drupalSettings']['canvas']['dialogCss'] = $css_files;
 
     return $libraries;
+  }
+
+  /**
+   * Regenerates the CSS and JS files of an asset entity if they are missing.
+   *
+   * The files are normally only written when the config entity is saved. If
+   * they disappear afterwards (for example: the config was deployed or the site
+   * was migrated without the generated files), nothing would write them again
+   * and every reference to them would be a 404. The file names are derived
+   * from the file contents, so regenerating restores the exact same URLs.
+   *
+   * @see \Drupal\canvas\EntityHandlers\CanvasAssetStorage::generateFiles()
+   */
+  private function ensureAssetFilesExist(CanvasAssetInterface $entity): void {
+    $css_missing = $entity->hasCss() && !file_exists($entity->getCssPath());
+    $js_missing = $entity->hasJs() && !file_exists($entity->getJsPath());
+    if (!$css_missing && !$js_missing) {
+      return;
+    }
+    $storage = $this->entityTypeManager->getStorage($entity->getEntityTypeId());
+    \assert($storage instanceof CanvasAssetStorage);
+    try {
+      $storage->generateFiles($entity);
+    }
+    catch (FileException) {
+      // An unwritable assets directory must not break library discovery: the
+      // result is the same missing file as before.
+    }
   }
 
   /**

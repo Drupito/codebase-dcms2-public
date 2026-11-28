@@ -60,13 +60,17 @@ test.describe('AI dev chat', () => {
 
   test('Component agent turns', async ({ page, drupal, canvas, ai }) => {
     // Intercept the dev chat's calls. Counting the requests here is what holds
-    // each turn to the number it should have sent to the backend, and the
-    // conversation_id each carries is what ties the turns into one chat.
+    // each turn to the number it should have sent to the backend, the
+    // conversation_id each carries is what ties the turns into one chat, and
+    // the last_successful_request_id names the turn each resumes from.
     let requests = 0;
     const conversationIds = new Set<unknown>();
+    const bodies: Record<string, unknown>[] = [];
     await page.route('**/admin/api/canvas/ai-dev', async (route) => {
       requests += 1;
-      conversationIds.add(route.request().postDataJSON().conversation_id);
+      const body = route.request().postDataJSON();
+      bodies.push(body);
+      conversationIds.add(body.conversation_id);
       // Hold every request briefly. Playwright waits for a state to arrive and
       // cannot catch one that has already flipped, so without a pause the turn
       // can finish before the running state is ever asserted on.
@@ -171,6 +175,15 @@ test.describe('AI dev chat', () => {
     expect(requests).toBe(5);
     expect(conversationIds.size).toBe(1);
     expect([...conversationIds][0]).toMatch(/^conv_/);
+    // The first turn had nothing to resume. The chat accepted it, so every
+    // hop of the second turn names it as the checkpoint to resume from.
+    // @see \Drupal\canvas_dev_ai\Controller\CanvasDevAiBuilder::prepareAgent()
+    expect(bodies[0].request_id).toMatch(/^req_/);
+    expect(bodies.map((body) => body.last_successful_request_id)).toEqual([
+      '',
+      '',
+      ...Array(3).fill(bodies[0].request_id),
+    ]);
 
     // The final request's `js_structure` rewrote the code of the component
     // already open in the editor instead of creating another one.
@@ -190,20 +203,28 @@ test.describe('AI dev chat', () => {
 
   test('Page builder agent turns', async ({ page, drupal, canvas, ai }) => {
     // Count the requests to hold each turn to the number of hops it should
-    // have sent to the backend. Request 3, the second hop of the "Approved"
-    // turn below, is held until the test releases it: Playwright waits for a
+    // have sent to the backend. Request 4, the third hop of the "Approved"
+    // turn below, and request 6, the second hop of the "Update the headings"
+    // turn, are held until the test releases them: Playwright waits for a
     // state to arrive and cannot catch one that has already flipped, so
-    // without the hold the turn could end before its in-progress state is
+    // without the holds a turn could end before its in-progress state is
     // asserted on.
     let requests = 0;
     let releaseSecondPlacementHop!: () => void;
     const secondPlacementHop = new Promise<void>((resolve) => {
       releaseSecondPlacementHop = resolve;
     });
+    let releaseHeadingsUpdateHop!: () => void;
+    const headingsUpdateHop = new Promise<void>((resolve) => {
+      releaseHeadingsUpdateHop = resolve;
+    });
     await page.route('**/admin/api/canvas/ai-dev', async (route) => {
       requests += 1;
-      if (requests === 3) {
+      if (requests === 4) {
         await secondPlacementHop;
+      }
+      if (requests === 6) {
+        await headingsUpdateHop;
       }
       await route.continue();
     });
@@ -216,8 +237,9 @@ test.describe('AI dev chat', () => {
     const progressMessage = chat.locator('.html-message');
     const answer = chat.locator('.text-message.ai-message-text');
     // The Tools menu trigger is a deep-chat custom button inside its shadow
-    // DOM, which CSS locators pierce.
-    const toolsTrigger = chat.locator('.custom-button');
+    // DOM, which CSS locators pierce. The stop button is a custom button too,
+    // so each is addressed by the class deep-chat derives from its position.
+    const toolsTrigger = chat.locator('.custom-button.inside-start');
     const menu = page.getByTestId('canvas-ai-tool-selector');
     const builderRow = menu.getByRole('button', {
       name: /Drupal Canvas Page Agent/,
@@ -226,6 +248,9 @@ test.describe('AI dev chat', () => {
     const removeButton = pill.getByRole('button', {
       name: 'Remove the selected tool',
     });
+    // The selected component chip, at the top of the chat input box. Its
+    // name is prefixed for screen readers, and that prefix is in its text.
+    const chip = page.getByTestId('canvas-ai-selected-component');
 
     // The user selects the page builder agent as the Tool. Selecting it closes
     // the menu and shows it in the pill.
@@ -256,9 +281,9 @@ test.describe('AI dev chat', () => {
 
     // The user approves. The turn hops three times: the first hop narrates,
     // the second carries the first `operations` batch (hero, heading, CTA) and
-    // the third the batch below it (heading, CTA) plus the answer. Each batch
-    // is applied with the exact uuid, nodePath and fieldValues the fixture
-    // specifies.
+    // the third the batch below it (heading, CTA, multi-value props component)
+    // plus the answer. Each batch is applied with the exact uuid, nodePath and
+    // fieldValues the fixture specifies.
     // @see modules/canvas_ai/tests/modules/canvas_ai_test/fixtures/approved.json
     // @see modules/canvas_ai/tests/modules/canvas_ai_test/fixtures/approved-2.json
     // @see modules/canvas_ai/tests/modules/canvas_ai_test/fixtures/approved-3.json
@@ -278,6 +303,15 @@ test.describe('AI dev chat', () => {
     await expect(toolsTrigger).toBeDisabled();
     await toolsTrigger.dispatchEvent('click');
     await expect(menu).toBeHidden();
+
+    // The first batch has landed, and placing selects each component in turn,
+    // so the last component of that batch is selected now. Nothing was
+    // selected when the message was sent, so the chip, which shows the turn's
+    // scope rather than the live selection, stays hidden.
+    await expect(page).toHaveURL(
+      /\/component\/00000000-0000-4000-8000-000000000003/,
+    );
+    await expect(chip).toBeHidden();
 
     releaseSecondPlacementHop();
     await expect(answer.last()).toHaveText(
@@ -306,7 +340,9 @@ test.describe('AI dev chat', () => {
     await removeButton.click();
     await expect(pill).toBeHidden();
 
-    // Both batches landed on the canvas in the fixtures' order.
+    // Both batches landed on the canvas in the fixtures' order. The template of
+    // the multi-value props component does not print its attributes, so that
+    // component has no data-component-id and is not among these.
     await canvas.testInPreviewFrame(
       '[data-component-id^="canvas_test_sdc:"]',
       async (components) => {
@@ -337,16 +373,92 @@ test.describe('AI dev chat', () => {
       /Call to Absolute Action/,
       /Heading/,
       /Call to Absolute Action/,
+      /Multivalue Props Component/,
     ]);
 
-    // The user asks for an edit. Hop 1 narrates and hop 2 returns
-    // `component_updates` keyed by the placed headings' UUIDs; the new text
-    // renders in the preview.
+    // The turn left nothing selected, so the chip is hidden. Selecting a
+    // component shows it in the chip, and its button clears the selection.
+    await expect(chip).toBeHidden();
+    await canvas.clickPreviewComponent('sdc.canvas_test_sdc.heading');
+    await expect(chip).toHaveText('Selected component: Heading');
+    // The chip sits inside the top of the input box, and the placeholder
+    // starts below it. The chip's offsets and the input box's size come from
+    // chatInputLayout.ts, and the chip's height from the preview name tag, so
+    // a change to any of them that misplaces the chip fails here.
+    // @see ui/src/components/aiExtension/chatInputLayout.ts
+    const inputBoxLocator = chat.locator('#text-input-container');
+    const expectChipInInputBox = () =>
+      expect(async () => {
+        const chipBox = (await chip.boundingBox())!;
+        const inputBox = (await inputBoxLocator.boundingBox())!;
+        const textTop = await chat
+          .locator('#text-input')
+          .evaluate(
+            (el) =>
+              el.getBoundingClientRect().top +
+              parseFloat(getComputedStyle(el).paddingTop),
+          );
+        expect(chipBox.y).toBeGreaterThan(inputBox.y);
+        expect(chipBox.x).toBeGreaterThan(inputBox.x);
+        expect(chipBox.x + chipBox.width).toBeLessThan(
+          inputBox.x + inputBox.width,
+        );
+        expect(chipBox.y + chipBox.height).toBeLessThanOrEqual(textTop);
+      }).toPass();
+    await expectChipInInputBox();
+    // In a short window, for example with the browser's developer tools
+    // docked below the page, deep-chat is shorter than the input box: the box
+    // stays at the top of the chat and its bottom is cut off. The chip stays
+    // on the box.
+    const viewport = page.viewportSize()!;
+    await page.setViewportSize({ width: viewport.width, height: 450 });
+    await expect(async () => {
+      const chatBox = (await chat.boundingBox())!;
+      const inputBox = (await inputBoxLocator.boundingBox())!;
+      expect(inputBox.y + inputBox.height).toBeGreaterThan(
+        chatBox.y + chatBox.height,
+      );
+    }).toPass();
+    await expectChipInInputBox();
+    await page.setViewportSize(viewport);
+    const deselectHeading = chip.getByRole('button', {
+      name: 'Deselect Heading',
+    });
+    await expect(deselectHeading).toBeEnabled();
+    await deselectHeading.click();
+    await expect(chip).toBeHidden();
+    await expect(page).not.toHaveURL(/\/component\//);
+
+    // The user selects a heading again and asks for an edit. Hop 1 narrates
+    // and hop 2 returns `component_updates` keyed by the placed headings'
+    // UUIDs; the new text renders in the preview.
     // @see modules/canvas_ai/tests/modules/canvas_ai_test/fixtures/update_the_headings.json
     // @see modules/canvas_ai/tests/modules/canvas_ai_test/fixtures/update_the_headings-2.json
+    await canvas.clickPreviewComponent('sdc.canvas_test_sdc.heading');
+    await expect(chip).toHaveText('Selected component: Heading');
     await ai.submitQuery('Update the headings');
+
+    // The heading is the turn's scope. While the turn runs, the chip is locked
+    // on it: its button is disabled, and selecting another component does not
+    // change it.
+    await expect(deselectHeading).toBeDisabled();
+    await canvas.clickPreviewComponent('sdc.canvas_test_sdc.my-hero');
+    await expect(page).toHaveURL(
+      /\/component\/00000000-0000-4000-8000-000000000001/,
+    );
+    await expect(chip).toHaveText('Selected component: Heading');
+
+    releaseHeadingsUpdateHop();
     await expect(answer.last()).toHaveText('Both headings are updated.');
     expect(requests).toBe(6);
+    // The turn placed nothing, so it kept the selection. Once it ended, the
+    // chip follows the selection again and can be cleared. Clearing it also
+    // brings back the page data form, which the next turn fills in.
+    await expect(chip).toHaveText('Selected component: Hero');
+    const deselectHero = chip.getByRole('button', { name: 'Deselect Hero' });
+    await expect(deselectHero).toBeEnabled();
+    await deselectHero.click();
+    await expect(chip).toBeHidden();
     await canvas.testInPreviewFrame(
       '[data-component-id="canvas_test_sdc:heading"]',
       async (headings) => {
@@ -371,6 +483,308 @@ test.describe('AI dev chat', () => {
     await expect(
       page.getByRole('textbox', { name: 'Meta description' }),
     ).toHaveValue('Visit the Canvas campus and see the builder in action.');
+
+    // The "Approved" turn placed the multi-value props component, and the
+    // fixture gives each of its multi-value props a list of values. The
+    // preview, and the props form once the component is selected, show those
+    // values in that order. The preview lists a prop's values in
+    // `#<prop>-list` and the form in the `.field--name-<prop>` field, with the
+    // prop name's underscores turned into dashes. The form shows a date in the
+    // browser's locale, which playwright.config.ts sets, and an enum value by
+    // its label.
+    // @see modules/canvas_ai/tests/modules/canvas_ai_test/fixtures/approved-3.json
+    // @see tests/modules/canvas_test_sdc/components/multivalue-props/multivalue-props.twig
+    const multiValueProps: Record<
+      string,
+      { preview: string[]; form?: string[] }
+    > = {
+      text: { preview: ['Plan the page', 'Place the sections', 'Publish it'] },
+      text_limited: { preview: ['Fast', 'Flexible', 'Open'] },
+      text_required: { preview: ['Pages', 'Templates', 'Components'] },
+      link: {
+        preview: [
+          'https://example.com/docs',
+          'https://example.com/blog',
+          'https://example.com/forum',
+        ],
+      },
+      link_limited: {
+        preview: [
+          'https://example.com/one',
+          'https://example.com/two',
+          'https://example.com/three',
+        ],
+      },
+      relative_link: { preview: ['/pricing', '/docs', '/blog'] },
+      relative_link_limited: { preview: ['/team', '/careers', '/press'] },
+      number: { preview: ['2.5', '0', '1000'] },
+      number_limited: { preview: ['0.5', '1.5', '3'] },
+      integer: { preview: ['3', '5', '8'] },
+      integer_limited: { preview: ['1', '2', '3'] },
+      datetime: {
+        preview: [
+          '2026-11-06T09:00:00Z',
+          '2026-11-07T17:30:00Z',
+          '2026-11-08T12:15:00Z',
+        ],
+        form: [
+          '11/6/2026, 9:00 AM',
+          '11/7/2026, 5:30 PM',
+          '11/8/2026, 12:15 PM',
+        ],
+      },
+      datetime_limited: {
+        preview: [
+          '2026-12-24T08:00:00Z',
+          '2026-12-25T10:00:00Z',
+          '2026-12-26T14:45:00Z',
+        ],
+        form: [
+          '12/24/2026, 8:00 AM',
+          '12/25/2026, 10:00 AM',
+          '12/26/2026, 2:45 PM',
+        ],
+      },
+      date: {
+        preview: ['2026-11-06', '2026-12-24', '2027-01-01'],
+        form: ['11/6/2026', '12/24/2026', '1/1/2027'],
+      },
+      date_limited: {
+        preview: ['2026-05-01', '2026-06-15', '2026-07-04'],
+        form: ['5/1/2026', '6/15/2026', '7/4/2026'],
+      },
+      list_text: {
+        preview: ['option_two', 'option_three', 'option_four'],
+        form: ['Option Two', 'Option Three', 'Option Four'],
+      },
+      list_text_limited: {
+        preview: ['option_one', 'option_three', 'option_four'],
+        form: ['Option One', 'Option Three', 'Option Four'],
+      },
+      list_int: {
+        preview: ['20', '30', '40'],
+        form: ['Twenty', 'Thirty', 'Forty'],
+      },
+      list_int_limited: {
+        preview: ['10', '30', '40'],
+        form: ['Ten', 'Thirty', 'Forty'],
+      },
+    };
+    await canvas.testInPreviewFrame(
+      '[data-testid="multivalue-props-component"]',
+      async (component) => {
+        for (const [prop, { preview }] of Object.entries(multiValueProps)) {
+          await expect(
+            component.locator(`#${prop.replace(/_/g, '-')}-list li`),
+          ).toHaveText(preview);
+        }
+      },
+    );
+    await canvas.clickPreviewComponent('sdc.canvas_test_sdc.multivalue-props');
+    await expect(page).toHaveURL(
+      /\/component\/00000000-0000-4000-8000-000000000006/,
+    );
+    const propsForm = page.locator(
+      '[data-testid="canvas-contextual-panel"] [data-drupal-selector="component-instance-form"]',
+    );
+    for (const [prop, { preview, form = preview }] of Object.entries(
+      multiValueProps,
+    )) {
+      const field = propsForm.locator(
+        `.field--name-${prop.replace(/_/g, '-')}`,
+      );
+      // An enum prop is a multi-select that shows each value as a chip. The
+      // other props list each value on a row of their own.
+      await expect(
+        field.locator(
+          '[data-canvas-multivalue-label="true"], .canvas-select__multi-value__label',
+        ),
+      ).toHaveText(form);
+    }
+  });
+
+  test('Stopping a running turn', async ({ page, drupal, canvas, ai }) => {
+    // Hold the second hop of the "Approved" turn so the turn is still running
+    // when stop is pressed, count the hops to show none follows it, and keep
+    // each body to show which turn the hops after the stop resume from.
+    let requests = 0;
+    const bodies: Record<string, unknown>[] = [];
+    let releaseHeldHop!: () => void;
+    const heldHop = new Promise<void>((resolve) => {
+      releaseHeldHop = resolve;
+    });
+    await page.route('**/admin/api/canvas/ai-dev', async (route) => {
+      requests += 1;
+      bodies.push(route.request().postDataJSON());
+      if (requests === 3) {
+        await heldHop;
+      }
+      // Stop aborts the request this route is holding, and a route whose
+      // request is gone can no longer be continued.
+      await route.continue().catch(() => {});
+    });
+    await drupal.login({ username: 'ai_editor', password: 'ai_editor' });
+    await canvas.createCanvas();
+    await ai.openPanel();
+
+    const chat = page.getByTestId('canvas-ai-panel').locator('deep-chat');
+    const progressMessage = chat.locator('.html-message');
+    const answer = chat.locator('.text-message.ai-message-text');
+    // Both controls are deep-chat custom buttons, told apart by the class
+    // deep-chat derives from the position each was given.
+    const toolsTrigger = chat.locator('.custom-button.inside-start');
+    const stopButton = chat.locator('.custom-button.inside-end');
+    const menu = page.getByTestId('canvas-ai-tool-selector');
+    const builderRow = menu.getByRole('button', {
+      name: /Drupal Canvas Page Agent/,
+    });
+
+    // The chat is idle, so there is nothing to stop and the button is hidden.
+    await expect(stopButton).toBeHidden();
+
+    await toolsTrigger.click();
+    await builderRow.click();
+    await expect(menu).toBeHidden();
+
+    // @see modules/canvas_ai/tests/modules/canvas_ai_test/fixtures/build_me_a_landing_page.json
+    await ai.submitQuery('Build me a landing page');
+    await expect(answer.last()).toContainText('Here is the plan:');
+    await expect(stopButton).toBeHidden();
+    expect(requests).toBe(1);
+
+    // The user approves, and stops the turn while its second hop is in flight.
+    // @see modules/canvas_ai/tests/modules/canvas_ai_test/fixtures/approved.json
+    await ai.submitQuery('Approved');
+    await expect(progressMessage.last()).toContainText(
+      'Placing the hero section.',
+    );
+    await expect(stopButton).toBeVisible();
+    await expect(toolsTrigger).toBeDisabled();
+
+    await stopButton.click();
+
+    // The turn closes on the notice rather than on the agent's answer: on the
+    // request path onResponse() is the only thing that ends a turn, so without
+    // it the loader would spin for good.
+    await expect(answer.last()).toHaveText(
+      'You interrupted the agent. What would you like to change?',
+    );
+    // The narration of the hops that did land stays, on a status row that
+    // reports stopped. The agent did not finish its work, so the completed
+    // check must not be shown.
+    await expect(
+      progressMessage.last().locator('.aiStoppedIcon'),
+    ).toBeVisible();
+    await expect(
+      progressMessage.last().locator('.aiCompletedIcon'),
+    ).toBeHidden();
+    await expect(progressMessage.last().locator('.aiLoader')).toBeHidden();
+
+    // No hop follows the one that was in flight. The backend is not told about
+    // the stop: the hop it was executing may end and store what it produced,
+    // and the turns below show why that does not matter.
+    releaseHeldHop();
+    expect(requests).toBe(3);
+
+    // The chat is usable again: the stop button is hidden, the Tools trigger
+    // is unlocked and the input takes another prompt.
+    await expect(stopButton).toBeHidden();
+    await expect(toolsTrigger).toBeEnabled();
+    // @see modules/canvas_ai/tests/modules/canvas_ai_test/fixtures/what_is_a_cms.json
+    await ai.submitQuery('What is a CMS?');
+    await expect(answer.last()).toContainText(
+      'A Content Management System (CMS) is a software application',
+    );
+
+    // Every hop names the turn the chat last accepted as the checkpoint to
+    // resume from. The first turn had none to name. The stopped turn's hops
+    // named the first turn, and so does the turn after the stop: the stopped
+    // turn was never accepted, so whatever it left on the server is never
+    // resumed.
+    // @see \Drupal\canvas_dev_ai\Controller\CanvasDevAiBuilder::prepareAgent()
+    expect(requests).toBe(4);
+    const acceptedTurn = bodies[0].request_id;
+    expect(acceptedTurn).toMatch(/^req_/);
+    expect(bodies[1].request_id).not.toBe(acceptedTurn);
+    expect(bodies.map((body) => body.last_successful_request_id)).toEqual([
+      '',
+      acceptedTurn,
+      acceptedTurn,
+      acceptedTurn,
+    ]);
+  });
+
+  test('Stopping during a placement batch', async ({
+    page,
+    drupal,
+    canvas,
+    ai,
+  }) => {
+    // "Approved" runs three hops. The first places nothing, and the second and
+    // the third place three components each, one second apart.
+    // @see modules/canvas_ai/tests/modules/canvas_ai_test/fixtures/approved.json
+    // @see modules/canvas_ai/tests/modules/canvas_ai_test/fixtures/approved-2.json
+    // @see modules/canvas_ai/tests/modules/canvas_ai_test/fixtures/approved-3.json
+    // Replace the page's timers and Date with a clock the test controls.
+    await page.clock.install();
+    let requests = 0;
+    await page.route('**/admin/api/canvas/ai-dev', async (route) => {
+      requests += 1;
+      // The first two hops run unchanged: the first places no components (see
+      // approved.json) and the second places three (see approved-2.json).
+      // The third hop's response reaches the page only after the page clock
+      // is frozen. A frozen clock never fires setTimeout, so the third hop
+      // places its first component but not its second, which waits on a
+      // one-second setTimeout. The test can press stop between the two.
+      if (requests === 3) {
+        const response = await route.fetch();
+        const now = await page.evaluate(() => Date.now());
+        // Fast-forward the page clock one second and pause it there. The
+        // clock keeps running after Date.now() is read, so pausing at that
+        // exact time could be in the past by the time pauseAt() runs.
+        await page.clock.pauseAt(now + 1000);
+        await route.fulfill({ response });
+        return;
+      }
+      await route.continue();
+    });
+    await drupal.login({ username: 'ai_editor', password: 'ai_editor' });
+    await canvas.createCanvas();
+    await canvas.openLayersPanel();
+    await ai.openPanel();
+
+    const chat = page.getByTestId('canvas-ai-panel').locator('deep-chat');
+    const progressMessage = chat.locator('.html-message');
+    const answer = chat.locator('.text-message.ai-message-text');
+    const stopButton = chat.locator('.custom-button.inside-end');
+    const layers = page
+      .getByTestId('canvas-primary-panel')
+      .getByRole('treeitem');
+
+    await ai.submitQuery('Approved');
+    // Three components from the second hop and the first from the third.
+    await expect(layers).toHaveCount(4);
+    await stopButton.click();
+
+    // Fire the pending one-second wait between the third hop's components.
+    await page.clock.runFor(3000);
+    // The stop button hides once the turn has ended.
+    await expect(stopButton).toBeHidden();
+    // The turn was stopped, so the page holds only the three components from
+    // the second hop and the first from the third. The third hop's other
+    // components are not placed.
+    await expect(layers).toHaveCount(4);
+    // The turn closes on the stopped notice, not on the answer the third hop
+    // carried, and its status row reports stopped.
+    await expect(answer.last()).toHaveText(
+      'You interrupted the agent. What would you like to change?',
+    );
+    await expect(
+      answer.filter({ hasText: 'The landing page sections are in place.' }),
+    ).toHaveCount(0);
+    await expect(
+      progressMessage.last().locator('.aiStoppedIcon'),
+    ).toBeVisible();
   });
 
   test('Tools dropdown', async ({ page, drupal, canvas, ai }) => {
@@ -389,8 +803,9 @@ test.describe('AI dev chat', () => {
 
     const chat = page.getByTestId('canvas-ai-panel').locator('deep-chat');
     // The Tools menu trigger is a deep-chat custom button inside its shadow
-    // DOM, which CSS locators pierce.
-    const toolsTrigger = chat.locator('.custom-button');
+    // DOM, which CSS locators pierce. The stop button is a custom button too,
+    // so each is addressed by the class deep-chat derives from its position.
+    const toolsTrigger = chat.locator('.custom-button.inside-start');
     const menu = page.getByTestId('canvas-ai-tool-selector');
     const rows = menu.getByRole('button');
     const componentRow = menu.getByRole('button', {
@@ -415,7 +830,7 @@ test.describe('AI dev chat', () => {
     await expect(rows).toHaveCount(2);
     await expect(rows.nth(0)).toContainText('Drupal Canvas Component Agent');
     await expect(rows.nth(0)).toContainText(
-      'This agent can manipulate things in Drupal Canvas.',
+      'Creates and edits React components for Drupal Canvas.',
     );
     await expect(rows.nth(1)).toContainText('Drupal Canvas Page Agent');
     await expect(rows.nth(1)).toContainText(
@@ -534,7 +949,7 @@ test.describe('AI dev chat', () => {
     await expect(
       page.getByRole('textbox', { name: 'Build me a' }),
     ).toBeVisible();
-    await expect(chat.locator('.custom-button')).toHaveCount(0);
+    await expect(chat.locator('.custom-button.inside-start')).toHaveCount(0);
     await expect(page.getByTestId('canvas-ai-tool-selector')).toBeHidden();
     await expect(page.getByTestId('canvas-ai-active-tool')).toBeHidden();
 

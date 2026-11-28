@@ -52,12 +52,14 @@ export interface DrupalSettings {
       };
     };
     entityTypeLabels: {
-      [entityType: string]: string | { [key: string]: string };
+      [entityType: string]: { [bundle: string]: string };
     };
-    globalAssets: {
-      css: string;
-      jsHeader: string;
-      jsFooter: string;
+    contentTemplateEntityTypes: {
+      [entityTypeId: string]: {
+        label: string;
+        bundleCollectionLabel: string;
+        bundleLabel: string | null;
+      };
     };
     viewports?: {
       [viewportId: string]: number | string;
@@ -105,6 +107,7 @@ export interface DrupalSettings {
   };
   canvasData: {
     v0: {
+      langcode: string | null;
       pageTitle: string;
       branding: {
         homeUrl: string;

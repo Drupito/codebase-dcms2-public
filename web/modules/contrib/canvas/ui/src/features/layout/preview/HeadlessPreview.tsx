@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useParams } from 'react-router';
+import { ExclamationTriangleIcon } from '@radix-ui/react-icons';
+import { Callout } from '@radix-ui/themes';
 
 import { useAppDispatch, useAppSelector } from '@/app/hooks';
 import { usePreviewGeometryUpdater } from '@/features/layout/preview/PreviewGeometryContext';
@@ -36,6 +45,7 @@ interface PreviewFrameDescriptor {
 interface PreviewFrameState {
   active: PreviewFrameDescriptor | null;
   pending: PreviewFrameDescriptor | null;
+  pendingReady: boolean;
 }
 
 interface HeadlessPreviewFrameProps extends PreviewFrameDescriptor {
@@ -69,25 +79,28 @@ const HeadlessPreviewFrame: React.FC<HeadlessPreviewFrameProps> = ({
   // floors the "full" view mode, mirroring the same-origin Viewport.
   const effectiveMinHeight =
     viewMode && viewMode !== 'full' ? 0 : viewportMinHeight;
-  const { statusText, contentHeight, contentHeightReady, geometry } =
-    useHeadlessDraftSession(
-      iframeRef,
-      settings,
-      entityType,
-      entityId,
-      autoSavesHash,
-      effectiveMinHeight,
-      { viewMode },
-    );
+  const {
+    statusText,
+    contentHeight,
+    contentHeightReady,
+    geometryReady,
+    geometry,
+  } = useHeadlessDraftSession(
+    iframeRef,
+    settings,
+    entityType,
+    entityId,
+    autoSavesHash,
+    effectiveMinHeight,
+    { viewMode },
+  );
 
   // Floors at effectiveMinHeight (the selected device-viewport preset for the
   // "full" view mode, or 0 for content-sized view modes) so a shorter piece of
   // content never shrinks the frame below the simulated device height — the
   // same floor useSyncIframeHeightToContent keeps for the same-origin preview.
+  // Retain the previous height while a reloaded document reports its height.
   const effectiveHeight = Math.max(contentHeight ?? 0, effectiveMinHeight);
-  const iframeHeight = contentHeightReady
-    ? effectiveHeight
-    : effectiveMinHeight;
 
   useEffect(() => {
     if (contentHeightReady) {
@@ -149,6 +162,27 @@ const HeadlessPreviewFrame: React.FC<HeadlessPreviewFrameProps> = ({
       >
         {statusText}
       </p>
+      {active &&
+        contentHeightReady &&
+        geometryReady &&
+        !geometry.some(
+          ({ type, id }) => type === 'region' && id === 'content',
+        ) && (
+          <Callout.Root
+            color="amber"
+            role="status"
+            className={styles.headlessWarning}
+          >
+            <Callout.Icon>
+              <ExclamationTriangleIcon />
+            </Callout.Icon>
+            <Callout.Text>
+              The active frontend did not render an editable content region.
+              Check the page template&apos;s components and the slot containing
+              Page content, or switch to a compatible frontend.
+            </Callout.Text>
+          </Callout.Root>
+        )}
       <div
         ref={previewContainerRef}
         data-testid={
@@ -176,7 +210,7 @@ const HeadlessPreviewFrame: React.FC<HeadlessPreviewFrameProps> = ({
           onLoad={() => dispatch(setFirstLoadComplete(true))}
           style={
             {
-              '--canvas-headless-preview-height': `${iframeHeight}px`,
+              '--canvas-headless-preview-height': `${effectiveHeight}px`,
               display: 'block',
               width: '100%',
               // The host temporarily replaces height during viewport probes. A
@@ -207,10 +241,16 @@ const HeadlessPreviewFrame: React.FC<HeadlessPreviewFrameProps> = ({
  * shared preview geometry travel over the origin-checked postMessage protocol.
  * The app measures its own document; Canvas converts those rectangles and
  * renders its standard interactive overlays here.
+ * A reported preview without a content region shows a warning because Canvas
+ * cannot provide the page's drag-and-drop area without that region.
+ * The warning sits above the preview without moving the measured iframe.
  *
  * Page changes are double-buffered: the current iframe remains visible while
  * the next page activates and reports its height, then the new iframe replaces
- * it in one render. This avoids exposing navigation and height-probe states.
+ * it in one render. Readiness is recorded in a transition, and a pending frame
+ * is promoted only if it still matches the committed route. This avoids
+ * exposing navigation and height-probe states or replacing the current frame
+ * with a canceled preview.
  */
 const HeadlessPreview: React.FC<HeadlessPreviewProps> = ({
   settings,
@@ -234,11 +274,10 @@ const HeadlessPreview: React.FC<HeadlessPreviewProps> = ({
       autoSavesHash: autoSavesHashRef.current,
     };
   }, [contentEntityId, entityType, viewMode]);
-  const currentFrameKeyRef = useRef(currentFrame?.frameKey);
-  currentFrameKeyRef.current = currentFrame?.frameKey;
   const [frames, setFrames] = useState<PreviewFrameState>(() => ({
     active: currentFrame,
     pending: null,
+    pendingReady: false,
   }));
 
   useEffect(() => {
@@ -247,30 +286,31 @@ const HeadlessPreview: React.FC<HeadlessPreviewProps> = ({
     }
     setFrames((current) => {
       if (!current.active) {
-        return { active: currentFrame, pending: null };
+        return { active: currentFrame, pending: null, pendingReady: false };
       }
       if (current.active.frameKey === currentFrame.frameKey) {
-        return current.pending ? { ...current, pending: null } : current;
+        return current.pending
+          ? { ...current, pending: null, pendingReady: false }
+          : current;
       }
       if (current.pending?.frameKey === currentFrame.frameKey) {
-        return current;
+        return current.pendingReady
+          ? { active: current.pending, pending: null, pendingReady: false }
+          : current;
       }
-      return { ...current, pending: currentFrame };
+      return { ...current, pending: currentFrame, pendingReady: false };
     });
-  }, [currentFrame]);
+  }, [currentFrame, frames.pendingReady]);
 
-  const activateFrame = useCallback((frameKey: string) => {
-    setFrames((current) => {
-      // A pending frame can report readiness in the same render cycle as a
-      // newer navigation. Never promote it after its route stopped being
-      // current, or the already-ready target can be demoted indefinitely.
-      if (
-        frameKey !== currentFrameKeyRef.current ||
-        current.pending?.frameKey !== frameKey
-      ) {
-        return current;
-      }
-      return { active: current.pending, pending: null };
+  const markFrameReady = useCallback((frameKey: string) => {
+    // Let route transitions settle before deciding whether to display this frame.
+    startTransition(() => {
+      setFrames((current) => {
+        if (current.pending?.frameKey !== frameKey || current.pendingReady) {
+          return current;
+        }
+        return { ...current, pendingReady: true };
+      });
     });
   }, []);
 
@@ -299,7 +339,7 @@ const HeadlessPreview: React.FC<HeadlessPreviewProps> = ({
             viewportWidth={viewportWidth}
             viewportMinHeight={viewportMinHeight}
             active={isActive}
-            onReady={activateFrame}
+            onReady={markFrameReady}
           />
         );
       })}

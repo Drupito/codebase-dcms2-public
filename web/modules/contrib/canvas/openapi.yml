@@ -2117,6 +2117,13 @@ paths:
                             type: string
                           example:
                             edit-form: /canvas/editor/canvas_page/3
+                        linkLabels:
+                          type: object
+                          description: The labels of the operation links provided by other modules, keyed by link relation type.
+                          additionalProperties:
+                            type: string
+                          example:
+                            my_module_translate: Translate
                   meta:
                     type: object
                     description: Present for non-search requests only.
@@ -2368,6 +2375,60 @@ paths:
               schema:
                 type: object
                 description: A Drupal AJAX response.
+  /canvas/api/v0/interface-translation:
+    description: The languages that interface text can be translated into, for tools that preview code components, such as Canvas Workbench.
+    get:
+      summary: Lists the languages that interface text can be translated into.
+      responses:
+        '200':
+          description: The languages, without locked languages such as "Not specified".
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InterfaceTranslationLanguages'
+        '403':
+          $ref: '#/components/responses/ClientErrorResponse'
+  /canvas/api/v0/interface-translation/{langcode}:
+    description: >-
+      Looks up the interface translations of strings, for tools that preview
+      code components, such as Canvas Workbench. Lookups never register the
+      strings with Locale.
+    parameters:
+      - name: langcode
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Looks up the translations of strings in a language.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [strings]
+              properties:
+                strings:
+                  type: array
+                  maxItems: 1000
+                  items:
+                    $ref: '#/components/schemas/TranslatableString'
+      responses:
+        '200':
+          description: The translations of the strings that are translated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InterfaceTranslations'
+        '403':
+          $ref: '#/components/responses/ClientErrorResponse'
+        '404':
+          description: The language does not exist.
+          $ref: '#/components/responses/ClientErrorResponse'
+        '422':
+          description: The strings are invalid.
+          $ref: '#/components/responses/ClientErrorResponse'
   '/canvas/api/v0/layout-content-template-draft/{entityTypeId}/{entityId}':
     description: >
       Resolves a content template draft (provided in the request body) against
@@ -3362,12 +3423,18 @@ paths:
                   - branding
                   - jsonapiSettings
                   - themeAssets
+                  - langcode
                   - capabilities
                 properties:
                   baseUrl:
                     type: string
                     format: uri-reference
                     description: The absolute base URL of the site.
+                  langcode:
+                    type: string
+                    description: >-
+                      The langcode of the interface language negotiated for
+                      the request. `useDateFormatter()` formats dates in this locale.
                   branding:
                     type: object
                     required:
@@ -3638,6 +3705,7 @@ paths:
                     data:
                       article:
                         __type: article
+                        __url: /node/1
                         label: How to turn model output into product stories people remember
                         path: ''
                         field_image:
@@ -3681,7 +3749,7 @@ paths:
             expression strings rooted at the original entity.
       responses:
         '200':
-          description: Array of field descriptors, each with its pickable properties. Internal and multi-valued fields are omitted.
+          description: Array of field descriptors, each with its pickable properties. Internal fields are omitted.
           content:
             application/json:
               schema:
@@ -3990,9 +4058,9 @@ paths:
         '404':
           description: Non-existent content entity type, bundle or Component.
           $ref: '#/components/responses/ClientErrorResponse'
-  /canvas/api/v0/ui/content_template/view_modes/node:
+  /canvas/api/v0/ui/content_template/view_modes:
     get:
-      summary: Gets the list of view modes for the Node entity type.
+      summary: Gets the list of view modes for supported content entity types.
       responses:
         '200':
           description: List of Entity View Displays
@@ -4006,56 +4074,120 @@ paths:
                 additionalProperties:
                   title: List of Entity Bundles
                   type: object
+                  minProperties: 0
+                  additionalProperties:
+                    title: List of Entity View Displays
+                    type: object
+                    minProperties: 0
+                    additionalProperties:
+                      title: Entity View Display
+                      type: object
+                      properties:
+                        label:
+                          type: string
+                          description: Entity View Display label
+                        hasTemplate:
+                          type: boolean
+                          description: Boolean flag indicating if ContentTemplate for this Entity View Display exists
+              examples:
+                view modes per content entity type:
+                  value:
+                    node:
+                      article:
+                        rss:
+                          label: RSS
+                          hasTemplate: false
+                        search_index:
+                          label: Search index
+                          hasTemplate: false
+                        search_result:
+                          label: Search result highlighting input
+                          hasTemplate: false
+                        full:
+                          label: Full content
+                          hasTemplate: true
+                        teaser:
+                          label: Teaser
+                          hasTemplate: false
+                      page:
+                        rss:
+                          label: RSS
+                          hasTemplate: false
+                        search_index:
+                          label: Search index
+                          hasTemplate: false
+                        search_result:
+                          label: Search result highlighting input
+                          hasTemplate: false
+                        full:
+                          label: Full content
+                          hasTemplate: true
+                        teaser:
+                          label: Teaser
+                          hasTemplate: true
+                    taxonomy_term:
+                      tags:
+                        full:
+                          label: Full content
+                          hasTemplate: false
+  /canvas/api/v0/ui/link-autocomplete:
+    get:
+      summary: Autocompletes link props against content entities of multiple entity types.
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: The typed string.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Matching entities, in the format of core's entity autocomplete, with the entity type encoded in each value.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required:
+                    - value
+                    - label
+                  additionalProperties: false
                   properties:
+                    value:
+                      type: string
+                      description: The entity label followed by `(entity_type_id/entity_id)`.
+                      examples:
+                        - About our team (canvas_page/1)
                     label:
                       type: string
-                    bundles:
-                      type: object
-                      minProperties: 0
-                      additionalProperties:
-                        title: List of Entity View Displays
-                        type: object
-                        properties:
-                          id:
-                            type: string
-                            description: Entity View Display Id
-                          hasTemplate:
-                            type: boolean
-                            description: Boolean flag indicating if ContentTemplate for this Entity View Display exists
-              examples:
-                node:
-                  article:
-                    rss:
-                      label: RSS
-                      hasTemplate: false
-                    search_index:
-                      label: Search index
-                      hasTemplate: false
-                    search_result:
-                      label: Search result highlighting input
-                      hasTemplate: false
-                    full:
-                      label: Full content
-                      hasTemplate: true
-                    teaser:
-                      label: Teaser
-                      hasTemplate: false
-                  page:
-                    rss:
-                      label: RSS
-                      hasTemplate: false
-                    search_index:
-                      label: Search index
-                      hasTemplate: false
-                    search_result:
-                      label: Search result highlighting input
-                      hasTemplate: false
-                    full:
-                      label: Full content
-                      hasTemplate: true
-                    teaser:
-                      label: Teaser
-                      hasTemplate: true
+                      description: HTML markup with the entity label, path and type.
+  /canvas/api/v0/ui/preview-assets:
+    get:
+      summary: Gets the global assets to load in component preview iframes, rendered with the front-end theme.
+      responses:
+        '200':
+          description: Rendered asset markup.
+          content:
+            application/json:
+              schema:
+                title: Component preview assets
+                type: object
+                required:
+                  - css
+                  - jsHeader
+                  - jsFooter
+                additionalProperties: false
+                properties:
+                  css:
+                    type: string
+                    description: Rendered CSS asset markup.
+                  jsHeader:
+                    type: string
+                    description: Rendered header JS asset markup.
+                  jsFooter:
+                    type: string
+                    description: Rendered footer JS asset markup.
   /canvas/api/v0/usage/color/{color}/details:
     get:
       summary: Get detailed usage information for a specific color.
@@ -4292,6 +4424,66 @@ components:
           description: The URL for this link.
     # Update ensure required and optional properties are present in
     #    https://drupal.org/i/3507427.
+    TranslatableString:
+      description: A string that code passes to `t()` or `formatPlural()` of `useTranslation()`.
+      type: object
+      additionalProperties: false
+      required:
+        - source
+      properties:
+        source:
+          type: string
+          minLength: 1
+        plural:
+          type: string
+          minLength: 1
+          description: The plural form, for `formatPlural()`.
+        context:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: ASCII text. Omitted when there is no context.
+    InterfaceTranslationLanguages:
+      type: object
+      additionalProperties: false
+      required: [defaultLangcode, languages]
+      properties:
+        defaultLangcode:
+          type: string
+        languages:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [langcode, label, direction]
+            properties:
+              langcode:
+                type: string
+              label:
+                type: string
+              direction:
+                type: string
+                enum: [ltr, rtl]
+    InterfaceTranslations:
+      description: The shape of the Canvas context's `translations`.
+      type: object
+      additionalProperties: false
+      required: [strings]
+      properties:
+        strings:
+          description: >-
+            Translated strings keyed by context (empty string when none), then
+            by source string. Plural forms are joined with U+0003.
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: string
+        pluralFormula:
+          description: The plural form index for counts up to 199, with a `default`.
+          type: object
+          additionalProperties:
+            type: integer
     ClientSideTransforms:
       title: Client-side transforms
       type: object
@@ -4492,6 +4684,17 @@ components:
           type: string
         compiledCss:
           type: string
+        translatableStrings:
+          # The strings `sourceCodeJs` passes to `t()` and `formatPlural()`, sent together with it. Sending
+          # `sourceCodeJs` without them, or `null`, makes them unknown: the component's strings are then not
+          # translated.
+          # @see \Drupal\canvas\Entity\JavaScriptComponent::updateFromClientSide()
+          # Not `type: ['array', 'null']`: the request validator only accepts `items` for `type: array`.
+          oneOf:
+            - type: array
+              items:
+                $ref: '#/components/schemas/TranslatableString'
+            - type: 'null'
         dataDependencies:
           type: object
           schema:
@@ -5833,6 +6036,13 @@ components:
             type: string
           examples:
             - edit-form: /canvas/editor/canvas_page/3
+        linkLabels:
+          type: object
+          description: The labels of the operation links provided by other modules, keyed by link relation type.
+          additionalProperties:
+            type: string
+          examples:
+            - my_module_translate: Translate
       examples:
         -
           id: 1
@@ -6007,8 +6217,8 @@ components:
           type: string
           description: ContentTemplate id, follows format of `entity_type.bundle.view_mode`.
         suggestedPreviewEntityId:
-          type: [integer, "null"]
-          description: Suggested content entity ID to use for preview. Can be null if no preview entity is available.
+          type: [integer, string, "null"]
+          description: Suggested content entity ID to use for preview. An integer for entity types with integer IDs, a string otherwise. Can be null if no preview entity is available.
         label:
           type: string
           description: Content Template entity label.

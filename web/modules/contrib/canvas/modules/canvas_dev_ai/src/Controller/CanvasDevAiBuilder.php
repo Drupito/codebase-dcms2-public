@@ -14,10 +14,15 @@ use Drupal\ai_agents\PluginBase\AiAgentEntityWrapper;
 use Drupal\ai_agents\PluginInterfaces\AiAgentInterface;
 use Drupal\ai_agents\Service\AgentStatus\Interfaces\AiAgentStatusPollerServiceInterface;
 use Drupal\ai_agents\Service\AgentStatus\UpdateItems\TextGenerated;
+use Drupal\ai_agents\Service\AgentStatus\UpdateItems\ToolSelected;
+use Drupal\canvas\Entity\Component;
 use Drupal\canvas_ai\CanvasAiChatHelper;
 use Drupal\canvas_ai\CanvasAiPageBuilderHelper;
 use Drupal\canvas_ai\CanvasAiTempStore;
 use Drupal\canvas_ai\Plugin\AiFunctionCall\BuilderResponseFunctionCallInterface;
+use Drupal\canvas_ai\Plugin\AiFunctionCall\EditComponents;
+use Drupal\canvas_ai\Plugin\AiFunctionCall\PlaceComponents;
+use Drupal\canvas_ai\Utility\ToolProgressHelper;
 use Drupal\Component\Plugin\PluginManagerInterface;
 use Drupal\Component\Serialization\Json;
 use Drupal\Component\Utility\Environment;
@@ -41,9 +46,12 @@ use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
  * the agent pauses after each tool decision and the client re-POSTs until
  * it reports finished. A conversation is several turns under one
  * conversation_id: when the site opts in on the Agents & Tools form, the
- * agent's own history, tool calls and results included, is kept when a turn
- * ends and resumed by the next. Otherwise every turn is seeded from the client
- * transcript, which carries text only.
+ * agent's own history, tool calls and results included, is kept as a
+ * checkpoint when a turn ends, with each placement result cut to its success
+ * sentence. The client names the turn it last accepted, and the next turn
+ * resumes that checkpoint, followed by the transcript messages that came
+ * after that turn, such as those of a turn the user stopped. Otherwise every
+ * turn is seeded from the client transcript, which carries text only.
  *
  * @internal
  */
@@ -165,6 +173,7 @@ final class CanvasDevAiBuilder extends ControllerBase {
     $agent->setDetailedProgressTracking([
       AiAgentStatusItemTypes::Started,
       AiAgentStatusItemTypes::TextGenerated,
+      AiAgentStatusItemTypes::ToolSelected,
     ]);
     $agent->setAiProvider($provider);
     $agent->setModelName($default['model_id']);
@@ -434,38 +443,61 @@ final class CanvasDevAiBuilder extends ControllerBase {
 
     // The conversation's earlier turns left the agent's own history, every
     // tool call and tool result included. Resume from it rather than from
-    // the client transcript, which carries text only. Only the agent that
-    // wrote that history resumes it: to any other agent it describes work it
-    // never did. Selecting a different Tool between turns is allowed, so that
-    // case seeds from the transcript instead of failing the turn.
+    // the client transcript, which carries text only. The client names the
+    // turn it last accepted, and only that turn's checkpoint is resumed: a
+    // turn the user stopped may still have ended on the server and stored
+    // one, but the client never names it. Only the agent that wrote the
+    // history resumes it: to any other agent it describes work it never did.
+    // Selecting a different Tool between turns is allowed, so that case
+    // seeds from the transcript instead of failing the turn.
     // @see \Drupal\canvas_dev_ai\Controller\CanvasDevAiBuilder::render()
-    $conversation_id = self::getConversationId($prompt);
-    $conversation = $conversation_id !== '' && $this->keepsToolCallsInHistory()
-      ? $this->canvasAiTempStore->getStoredConversationState($conversation_id)
-      : NULL;
-    if ($conversation !== NULL && $conversation['agent_id'] === $agent_id) {
-      // The loop counter is serialized with the state and drives three things
-      // in the agent: the chat input is appended to the history on loop 1
-      // only, the progress thread is started at loop 0 only, and max_loops
-      // is compared against it. Start this turn from 0 so the new message is
-      // read, its narration is recorded, and the ceiling bounds this turn.
-      // @see \Drupal\ai_agents\PluginBase\AiAgentEntityWrapper::determineSolvability()
-      // @see \Drupal\ai_agents\EventSubscriber\AgentStatusSubscriber
-      $resumed = $conversation['state'];
-      $resumed['looped'] = 0;
-      $agent->fromArray($resumed);
-      return;
+    if ($this->keepsToolCallsInHistory()) {
+      $conversation = $this->canvasAiTempStore->getStoredConversationState(
+        self::getConversationId($prompt),
+        self::getLastSuccessfulRequestId($prompt),
+      );
+      if ($conversation !== NULL && $conversation['agent_id'] === $agent_id) {
+        // The loop counter is serialized with the state and drives three
+        // things in the agent: the chat input is appended to the history on
+        // loop 1 only, the progress thread is started at loop 0 only, and
+        // max_loops is compared against it. Start this turn from 0 so the new
+        // message is read, its narration is recorded, and the ceiling bounds
+        // this turn.
+        // @see \Drupal\ai_agents\PluginBase\AiAgentEntityWrapper::determineSolvability()
+        // @see \Drupal\ai_agents\EventSubscriber\AgentStatusSubscriber
+        $resumed = $conversation['state'];
+        $resumed['looped'] = 0;
+        $agent->fromArray($resumed);
+        // The checkpoint ends with the resumed turn. The transcript also holds
+        // the turns the client did not accept since, such as one the user
+        // stopped. Their messages are added, so the agent reads them before
+        // the new message, as it does when seeded from the transcript.
+        $later_messages = self::getMessagesAfterTurn($messages, $conversation['message_count']);
+        if ($later_messages !== []) {
+          $agent->setChatHistory([
+            ...$agent->getChatHistory(),
+            ...$this->canvasAiChatHelper->toChatMessages($later_messages),
+          ]);
+        }
+        return;
+      }
     }
     $agent->setChatHistory($this->canvasAiChatHelper->getFilteredChatHistory($messages));
   }
 
   /**
-   * Keeps the agent's history for the conversation's next turn.
+   * Keeps the agent's history as the checkpoint the next turn resumes from.
    *
    * Called when a turn ended with the agent finished. Nothing is kept unless
    * the site opted in. A state still carrying a tool call the agent parked but
    * never ran cannot reach here: parking one leaves the agent unfinished, and
-   * an unfinished turn stores its own state for the next hop instead.
+   * an unfinished turn stores its own state for the next hop instead. The
+   * placement results in the kept history are cut to their success sentence,
+   * as the rest of their text only serves the turn that already ended. The
+   * checkpoint this turn resumed from stays beside the new one: should the
+   * client not accept this turn, the next one still names that checkpoint.
+   * The checkpoint also records how many transcript messages the turn was
+   * sent with, so the turn that resumes it can tell which came after.
    *
    * @param array $prompt
    *   The decoded prompt.
@@ -488,7 +520,72 @@ final class CanvasDevAiBuilder extends ControllerBase {
       $this->canvasAiTempStore->deleteStoredConversationState($conversation_id);
       return;
     }
-    $this->canvasAiTempStore->setStoredConversationState($conversation_id, $agent_id, $agent->toArray());
+    $this->canvasAiTempStore->setStoredConversationState(
+      $conversation_id,
+      $prompt['request_id'],
+      $agent_id,
+      self::trimKeptToolResults($agent->toArray()),
+      \count($prompt['messages']),
+      self::getLastSuccessfulRequestId($prompt),
+    );
+  }
+
+  /**
+   * Returns the transcript messages that came after a resumed turn.
+   *
+   * The checkpoint covers the first $message_count messages: the transcript
+   * the resumed turn was sent with. The messages after those, up to the next
+   * user message, are that turn's own narration and answer, which the
+   * checkpoint holds as well. Everything from that user message on is not in
+   * the checkpoint.
+   *
+   * @param array $messages
+   *   The client transcript, without the new turn's user message.
+   * @param int $message_count
+   *   The number of transcript messages the resumed turn was sent with.
+   *
+   * @return array
+   *   The messages from the first user message after the resumed turn's
+   *   replies, or an empty array when there is none.
+   */
+  private static function getMessagesAfterTurn(array $messages, int $message_count): array {
+    $after = \array_slice($messages, $message_count);
+    foreach ($after as $index => $message) {
+      if (($message['role'] ?? '') === 'user') {
+        return \array_slice($after, $index);
+      }
+    }
+    return [];
+  }
+
+  /**
+   * Cuts each kept placement result down to its success sentence.
+   *
+   * The place_components and edit_components tools succeed with a verbose
+   * message whose details — assigned UUIDs, predicted layout, applied
+   * updates — only serve the turn the tool ran in, so the state a later
+   * turn resumes keeps the success sentence alone. Failure results are
+   * kept whole.
+   *
+   * @param array $state
+   *   The agent state, as written by its ::toArray().
+   *
+   * @return array
+   *   The state, with each trimmed tool message carrying the sentence only.
+   */
+  private static function trimKeptToolResults(array $state): array {
+    foreach ($state['chat_history'] ?? [] as $index => $message) {
+      if ($message['role'] !== 'tool') {
+        continue;
+      }
+      foreach ([PlaceComponents::SUCCESS_MESSAGE, EditComponents::SUCCESS_MESSAGE] as $success_message) {
+        if (\str_starts_with($message['text'], $success_message)) {
+          $state['chat_history'][$index]['text'] = $success_message;
+          break;
+        }
+      }
+    }
+    return $state;
   }
 
   /**
@@ -529,6 +626,28 @@ final class CanvasDevAiBuilder extends ControllerBase {
   }
 
   /**
+   * Reads the request ID of the turn the client last accepted.
+   *
+   * The dev wizard sends it with every hop of a turn: the last turn whose
+   * final hop landed, whose operations it applied, and which the user did not
+   * stop. That turn's checkpoint is the one the new turn resumes. Only the
+   * client knows whether a turn was accepted — a turn the user stopped may
+   * still have ended on the server — so it is the client that names the
+   * checkpoint, and a turn it never names is never resumed.
+   *
+   * @param array $prompt
+   *   The decoded prompt.
+   *
+   * @return string
+   *   The request ID, or an empty string when the client accepted no turn of
+   *   this conversation yet, or sent none.
+   */
+  private static function getLastSuccessfulRequestId(array $prompt): string {
+    $request_id = $prompt['last_successful_request_id'] ?? '';
+    return \is_string($request_id) ? $request_id : '';
+  }
+
+  /**
    * Whether finished turns keep their agent state for the conversation.
    *
    * Off by default: the kept tool calls and results are sent to the model on
@@ -544,22 +663,33 @@ final class CanvasDevAiBuilder extends ControllerBase {
    * Explains why the agent gave up on the turn.
    *
    * The agent returns JOB_NOT_SOLVABLE when it ran out of loops or when the
-   * provider call failed. Only the first case has a message worth showing;
-   * anything else in the chat history is the narration of an earlier hop.
+   * provider call failed. The first case shows the max-loops message, the
+   * second the error the provider reported. Anything else in the chat history
+   * is the narration of an earlier hop.
    *
    * @param \Drupal\ai_agents\PluginBase\AiAgentEntityWrapper $agent
    *   The agent that gave up.
    *
    * @return string
-   *   The configured max-loops message, or a generic failure message.
+   *   The configured max-loops message, the provider error, or a generic
+   *   failure message.
    *
    * @see \Drupal\ai_agents\PluginBase\AiAgentEntityWrapper::getMaxLoopsMessage()
+   * @see \Drupal\ai_agents\PluginBase\AiAgentEntityWrapper::getLastError()
    */
   private static function getNotSolvableMessage(AiAgentEntityWrapper $agent): string {
     $entity = $agent->getAiAgentEntity();
     if ($agent->toArray()['looped'] > (int) $entity->get('max_loops')) {
       $message = (string) $entity->get('max_loops_message');
       return $message !== '' ? $message : 'I was unable to fully answer your question within the allowed number of processing steps. Please try rephrasing or narrowing your question.';
+    }
+    // getLastError() only exists since ai_agents 1.3.5.
+    // @phpstan-ignore-next-line function.alreadyNarrowedType
+    if (method_exists($agent, 'getLastError')) {
+      $error = (string) $agent->getLastError();
+      if ($error !== '') {
+        return $error;
+      }
     }
     return 'The request could not be completed. Please try again.';
   }
@@ -646,7 +776,7 @@ final class CanvasDevAiBuilder extends ControllerBase {
       'component_agent_dynamic_state' => $component_agent_dynamic_state,
       // JSON-encode so the libraries render as readable data in the system
       // prompt token rather than the string "Array".
-      'custom_libraries' => Json::encode(self::getSupportedLibraries()),
+      'custom_libraries' => Json::encode($this->canvasAiPageBuilderHelper->getSupportedLibraries()),
     ];
   }
 
@@ -757,97 +887,144 @@ final class CanvasDevAiBuilder extends ControllerBase {
   }
 
   /**
-   * Returns the text generated for the given request.
+   * Returns the progress narration for the given request.
+   *
+   * Each model response adds the text it generated. A response that calls
+   * tools without generating text adds a fallback line per tool call instead,
+   * so the user still sees what the agent is doing. A fallback line that
+   * repeats the fallback line before it adds a count to that line instead,
+   * for example "Adding Section and Heading (2)".
    *
    * @param string $request_id
    *   The request ID.
    *
    * @return string
-   *   The generated status text.
+   *   The progress lines, separated by blank lines.
+   *
+   * @see \Drupal\ai_agents\EventSubscriber\AgentStatusSubscriber::onAgentRespondedExecution()
    */
   private function getAiProgress(string $request_id): string {
-    $progress = $this->poller->getLatestStatusUpdates($request_id);
-    $text = '';
-    foreach ($progress->getItems() as $event) {
-      if ($event instanceof TextGenerated) {
-        $generated_text = $event->getGeneratedText();
-        if (!empty($generated_text)) {
-          $text = !empty($text) ? $text . "\n\n" . $generated_text : $generated_text;
-        }
+    $items = $this->poller->getLatestStatusUpdates($request_id)->getItems();
+    // The items of one response share its time and agent runner ID.
+    $narrated_responses = [];
+    foreach ($items as $item) {
+      if ($item instanceof TextGenerated && \trim($item->getGeneratedText()) !== '') {
+        $narrated_responses[] = [$item->getTime(), $item->getAgentRunnerId()];
       }
     }
-    return $text;
+    $lines = [];
+    $repeated_line = NULL;
+    $repeats = 0;
+    foreach ($items as $item) {
+      if ($item instanceof TextGenerated && \trim($item->getGeneratedText()) !== '') {
+        $lines[] = $item->getGeneratedText();
+        $repeated_line = NULL;
+      }
+      elseif ($item instanceof ToolSelected && !\in_array([$item->getTime(), $item->getAgentRunnerId()], $narrated_responses, TRUE)) {
+        $line = $this->getToolFallbackLine($item);
+        if ($line === NULL) {
+          continue;
+        }
+        if ($line === $repeated_line) {
+          // Replace the previous line with the same line and its repeat count.
+          $repeats++;
+          $lines[\array_key_last($lines)] = \sprintf('%s (%d)', $line, $repeats);
+          continue;
+        }
+        $lines[] = $line;
+        $repeated_line = $line;
+        $repeats = 1;
+      }
+    }
+    return \implode("\n\n", $lines);
   }
 
   /**
-   * Gets the libraries supported by Canvas.
+   * Describes a tool call the agent made without narrating it.
    *
-   * @return array
-   *   The array of supported libraries.
+   * @param \Drupal\ai_agents\Service\AgentStatus\UpdateItems\ToolSelected $item
+   *   The tool call.
+   *
+   * @return string|null
+   *   The progress line, or NULL when the components a place_components or
+   *   edit_components call names cannot be read.
+   *
+   * @see \Drupal\canvas_ai\Plugin\AiFunctionCall\PlaceComponents
+   * @see \Drupal\canvas_ai\Plugin\AiFunctionCall\EditComponents
+   * @see \Drupal\canvas_ai\Plugin\AiFunctionCall\GetComponentDetails
    */
-  protected static function getSupportedLibraries(): array {
-    return [
-      [
-        "name" => "formatted_text",
-        "type" => "Built-in custom package",
-        "description" => "A built-in component to render text with trusted HTML using [`dangerouslySetInnerHTML`](https://react.dev/reference/react-dom/components/common#dangerously-setting-the-inner-html). The content is safe when processed through Drupal's filter system that is [correctly configured](https://www.drupal.org/docs/administering-a-drupal-site/security-in-drupal/configuring-text-formats-aka-input-formats-for-security).",
-        "code" => "```jsx\nimport { FormattedText } from 'drupal-canvas';\n\nexport default function Example() {\n  return (\n    <FormattedText>\n      <em>Hello, world!</em>\n    </FormattedText>\n  );\n}\n```",
-      ],
-      [
-        "name" => "cn",
-        "type" => "Built-in custom package",
-        "description" => "Utility for combining Tailwind CSS classes.",
-        "code" => "```jsx\nimport { cn } from 'drupal-canvas';\n\nexport default function Example() {\n  return <ControlDots className=\"top-4 left-4 stroke-white absolute\" />;\n}\n\nconst ControlDots = ({ className }) => (\n  <svg\n    xmlns=\"http://www.w3.org/2000/svg\"\n    viewBox=\"0 0 31 9\"\n    fill=\"none\"\n    strokeWidth=\"2\"\n    className={cn('w-12', className)}\n  >\n    <ellipse cx=\"4.13\" cy=\"4.97\" rx=\"3.13\" ry=\"2.97\" />\n    <ellipse cx=\"15.16\" cy=\"4.97\" rx=\"3.13\" ry=\"2.97\" />\n    <ellipse cx=\"26.19\" cy=\"4.97\" rx=\"3.13\" ry=\"2.97\" />\n  </svg>\n);\n```",
-      ],
-      [
-        "name" => "tailwind",
-        "type" => "Bundled npm package",
-        "description" => "Tailwind 4 is available to all components by default. The global CSS is added to all pages with the `@import \"tailwindcss\"` directive included. You can use the [`@theme` directive to customize theme variables](https://tailwindcss.com/docs/theme). For example, you can add a new color to your project by defining a theme variable like `--color-drupal-blue`: Now you can use utility classes like `bg-drupal-blue`, `text-drupal-blue`, or `fill-drupal-blue` in your component markup:",
-        "code" => "```css\n@theme {\n  --color-drupal-blue: #009cde;\n}\n``` \n```jsx\nexport default function Example() {\nreturn <div className=\"bg-drupal-blue\">Drupal Blue</div>;\n}\n```",
-      ],
-      [
-        "name" => "clsx",
-        "type" => "Bundled npm package",
-        "description" => "A tiny utility for constructing `className` strings conditionally. Also serves as a faster & smaller drop-in replacement for the `classnames` module.",
-        "code" => "```jsx\nimport { clsx } from 'clsx'\n\nexport default function Example() {\n  return (\n    <div className={clsx('foo', true && 'bar', 'baz');} />\n    // => 'foo bar baz'\n  );\n};\n```",
-      ],
-      [
-        "name" => "class_variance_authority",
-        "type" => "Bundled npm package",
-        "description" => "CVA helps you define components with multiple visual variants (like size, color, state) in a clean, type-safe way. Instead of manually concatenating CSS classes or writing complex conditional logic, you define variants upfront and let CVA handle the class composition.",
-        "code" => "```js\nimport { cva } from 'class-variance-authority';\n\nconst button = cva(\n  'font-semibold border rounded', // base classes\n  {\n    variants: {\n      intent: {\n        primary: 'bg-blue-500 text-white border-blue-500',\n        secondary: 'bg-gray-200 text-gray-900 border-gray-200',\n      },\n      size: {\n        small: 'text-sm py-1 px-2',\n        medium: 'text-base py-2 px-4',\n      },\n    },\n    defaultVariants: {\n      intent: 'primary',\n      size: 'medium',\n    },\n  },\n);\n\n// Usage\nbutton({ intent: 'secondary', size: 'small' });\n// Returns: \"font-semibold border rounded bg-gray-200 text-gray-900 border-gray-200 text-sm py-1 px-2\"\n```",
-      ],
-      [
-        "name" => "json_api_client",
-        "type" => "Bundled npm package",
-        "description" => "A JSON:API client for fetching Drupal content from code components. Use it with drupal-jsonapi-params to build query strings and swr to load and cache remote data.",
-        "code" => "```js\nimport { JsonApiClient } from '@drupal-api-client/json-api-client';\nimport { DrupalJsonApiParams } from 'drupal-jsonapi-params';\nimport useSWR from 'swr';\n```",
-      ],
-      [
-        "name" => "drupal_jsonapi_params",
-        "type" => "Bundled npm package",
-        "description" => "A helper package for generating JSON:API query strings, including includes, filters, fields, sorts, and pagination.",
-        "code" => "```js\nimport { DrupalJsonApiParams } from 'drupal-jsonapi-params';\n\nconst params = new DrupalJsonApiParams()\n  .addInclude(['field_media_image'])\n  .addFields('node--article', ['title', 'path', 'field_media_image']);\n```",
-      ],
-      [
-        "name" => "swr",
-        "type" => "Bundled npm package",
-        "description" => "A React data fetching hook for loading, caching, and revalidating content in code components.",
-        "code" => "```js\nimport useSWR from 'swr';\n\nconst { data, error, isLoading } = useSWR('/jsonapi/node/article', fetcher);\n```",
-      ],
-      [
-        "name" => "tailwind_merge",
-        "type" => "Bundled npm package",
-        "description" => "A utility function to efficiently merge Tailwind CSS classes in JS without style conflicts.",
-        "code" => "```js\nimport { twMerge } from 'tailwind-merge';\n\ntwMerge('px-2 py-1 bg-red hover:bg-dark-red', 'p-3 bg-[#B91C1C]');\n// → 'hover:bg-dark-red p-3 bg-[#B91C1C]'\n```",
-      ],
-      [
-        "name" => 'tailwindcss_typography',
-        "type" => "Bundled npm package",
-        "description" => "A Tailwind CSS plugin that provides a set of pre-configured typography classes for consistent and readable text styles.",
-        "code" => "```js\n<FormattedText className=\"prose md:prose-lg lg:prose-xl\">\n  {body}\n</FormattedText>\n```",
-      ],
-    ];
+  private function getToolFallbackLine(ToolSelected $item): ?string {
+    $arguments = Json::decode($item->getToolInput());
+    $arguments = \is_array($arguments) ? $arguments : [];
+    $feedback_message = $item->getToolFeedbackMessage();
+    return match ($item->getToolName()) {
+      'place_components' => $this->getPlaceComponentsLine($arguments),
+      'edit_components' => $this->getEditComponentsLine($arguments),
+      'get_component_details' => 'Checking available components',
+      default => $feedback_message !== '' ? $feedback_message : 'Using tool: ' . $item->getToolName(),
+    };
+  }
+
+  /**
+   * Describes a place_components call by the components it places.
+   *
+   * The names are the labels of the placed components.
+   *
+   * @param array $arguments
+   *   The decoded tool call arguments.
+   *
+   * @return string|null
+   *   The progress line, or NULL when a components value does not parse, names
+   *   no component, or names a component that does not exist.
+   */
+  private function getPlaceComponentsLine(array $arguments): ?string {
+    $component_ids = ToolProgressHelper::componentIdsFromOperations($arguments['operations'] ?? NULL);
+    if (!$component_ids) {
+      return NULL;
+    }
+    [$component_ids, $has_more] = ToolProgressHelper::firstTwoDistinct($component_ids);
+    $components = $this->entityTypeManager()->getStorage(Component::ENTITY_TYPE_ID)->loadMultiple($component_ids);
+    if (\count($components) !== \count($component_ids)) {
+      return NULL;
+    }
+    $labels = \array_map(static fn (string $component_id): string => (string) $components[$component_id]->label(), $component_ids);
+    return ToolProgressHelper::format('Adding', $labels, $has_more);
+  }
+
+  /**
+   * Describes an edit_components call by the labels of the components it edits.
+   *
+   * UUIDs that are not on the page are skipped.
+   *
+   * @param array $arguments
+   *   The decoded tool call arguments.
+   *
+   * @return string|null
+   *   The progress line, or NULL when no edited component is on the page.
+   */
+  private function getEditComponentsLine(array $arguments): ?string {
+    $edits = $arguments['component_edits'] ?? NULL;
+    if (!\is_array($edits)) {
+      return NULL;
+    }
+    $layout = Json::decode($this->canvasAiTempStore->getData(CanvasAiTempStore::CURRENT_LAYOUT_KEY) ?? '');
+    $components_by_uuid = $this->canvasAiPageBuilderHelper->getComponentsByUuid(\is_array($layout) ? $layout : []);
+    $component_ids = [];
+    foreach ($edits as $edit) {
+      $uuid = \is_array($edit) ? ($edit['component_uuid'] ?? NULL) : NULL;
+      if (\is_string($uuid) && isset($components_by_uuid[$uuid])) {
+        $component_ids[] = $components_by_uuid[$uuid]['component_id'];
+      }
+    }
+    $components = $this->entityTypeManager()->getStorage(Component::ENTITY_TYPE_ID)->loadMultiple(\array_unique($component_ids));
+    $labels = [];
+    foreach ($component_ids as $component_id) {
+      if (isset($components[$component_id])) {
+        $labels[] = (string) $components[$component_id]->label();
+      }
+    }
+    [$labels, $has_more] = ToolProgressHelper::firstTwoDistinct($labels);
+    return $labels === [] ? NULL : ToolProgressHelper::format('Editing', $labels, $has_more);
   }
 
 }

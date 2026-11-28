@@ -4,7 +4,7 @@
 
 namespace Composer\Autoload;
 
-class ComposerStaticInit284d30fd6b8c681a65a6d80e2561bb4f
+class ComposerStaticInitae235f2214767d00053115d8b04f3be1
 {
     public static $files = array (
         '6e3fae29631ef280660b3cdad06f25a8' => __DIR__ . '/..' . '/symfony/deprecation-contracts/function.php',
@@ -3770,7 +3770,6 @@ class ComposerStaticInit284d30fd6b8c681a65a6d80e2561bb4f
         'Drupal\\Core\\Validation\\Plugin\\Validation\\Constraint\\ValidSequenceKeysConstraint' => __DIR__ . '/../..' . '/web/core/lib/Drupal/Core/Validation/Plugin/Validation/Constraint/ValidSequenceKeysConstraint.php',
         'Drupal\\Core\\Validation\\Plugin\\Validation\\Constraint\\ValidSequenceKeysConstraintValidator' => __DIR__ . '/../..' . '/web/core/lib/Drupal/Core/Validation/Plugin/Validation/Constraint/ValidSequenceKeysConstraintValidator.php',
         'Drupal\\Core\\Validation\\TranslatorInterface' => __DIR__ . '/../..' . '/web/core/lib/Drupal/Core/Validation/TranslatorInterface.php',
-        'Drupal\\DrupalInstalled' => __DIR__ . '/..' . '/drupal/DrupalInstalled.php',
         'Drupal\\Tests\\drupal_cms_helper\\Traits\\ContentModelTestTrait' => __DIR__ . '/../..' . '/web/modules/contrib/drupal_cms_helper/tests/src/Traits/ContentModelTestTrait.php',
         'Drupal\\Tests\\drupal_cms_helper\\Traits\\RecipeTestTrait' => __DIR__ . '/../..' . '/web/modules/contrib/drupal_cms_helper/tests/src/Traits/RecipeTestTrait.php',
         'Drupal\\ai_translate\\Attribute\\FieldTextExtractor' => __DIR__ . '/../..' . '/web/modules/contrib/ai_translate/src/Attribute/FieldTextExtractor.php',
@@ -7927,6 +7926,7 @@ class ComposerStaticInit284d30fd6b8c681a65a6d80e2561bb4f
         'Symfony\\Component\\Routing\\Loader\\Configurator\\RoutesReference' => __DIR__ . '/..' . '/symfony/routing/Loader/Configurator/RoutesReference.php',
         'Symfony\\Component\\Routing\\Loader\\Configurator\\RoutingConfigurator' => __DIR__ . '/..' . '/symfony/routing/Loader/Configurator/RoutingConfigurator.php',
         'Symfony\\Component\\Routing\\Loader\\Configurator\\Traits\\AddTrait' => __DIR__ . '/..' . '/symfony/routing/Loader/Configurator/Traits/AddTrait.php',
+        'Symfony\\Component\\Routing\\Loader\\Configurator\\Traits\\GlobResourceTrait' => __DIR__ . '/..' . '/symfony/routing/Loader/Configurator/Traits/GlobResourceTrait.php',
         'Symfony\\Component\\Routing\\Loader\\Configurator\\Traits\\HostTrait' => __DIR__ . '/..' . '/symfony/routing/Loader/Configurator/Traits/HostTrait.php',
         'Symfony\\Component\\Routing\\Loader\\Configurator\\Traits\\LocalizedRouteTrait' => __DIR__ . '/..' . '/symfony/routing/Loader/Configurator/Traits/LocalizedRouteTrait.php',
         'Symfony\\Component\\Routing\\Loader\\Configurator\\Traits\\PrefixTrait' => __DIR__ . '/..' . '/symfony/routing/Loader/Configurator/Traits/PrefixTrait.php',
@@ -8567,6 +8567,7 @@ class ComposerStaticInit284d30fd6b8c681a65a6d80e2561bb4f
         'Twig\\ExpressionParser\\PrefixExpressionParserInterface' => __DIR__ . '/..' . '/twig/twig/src/ExpressionParser/PrefixExpressionParserInterface.php',
         'Twig\\ExpressionParser\\Prefix\\GroupingExpressionParser' => __DIR__ . '/..' . '/twig/twig/src/ExpressionParser/Prefix/GroupingExpressionParser.php',
         'Twig\\ExpressionParser\\Prefix\\LiteralExpressionParser' => __DIR__ . '/..' . '/twig/twig/src/ExpressionParser/Prefix/LiteralExpressionParser.php',
+        'Twig\\ExpressionParser\\Prefix\\SpreadExpressionParser' => __DIR__ . '/..' . '/twig/twig/src/ExpressionParser/Prefix/SpreadExpressionParser.php',
         'Twig\\ExpressionParser\\Prefix\\UnaryOperatorExpressionParser' => __DIR__ . '/..' . '/twig/twig/src/ExpressionParser/Prefix/UnaryOperatorExpressionParser.php',
         'Twig\\ExtensionSet' => __DIR__ . '/..' . '/twig/twig/src/ExtensionSet.php',
         'Twig\\Extension\\AbstractExtension' => __DIR__ . '/..' . '/twig/twig/src/Extension/AbstractExtension.php',
@@ -8701,6 +8702,7 @@ class ComposerStaticInit284d30fd6b8c681a65a6d80e2561bb4f
         'Twig\\Node\\Expression\\Test\\DefinedTest' => __DIR__ . '/..' . '/twig/twig/src/Node/Expression/Test/DefinedTest.php',
         'Twig\\Node\\Expression\\Test\\DivisiblebyTest' => __DIR__ . '/..' . '/twig/twig/src/Node/Expression/Test/DivisiblebyTest.php',
         'Twig\\Node\\Expression\\Test\\EvenTest' => __DIR__ . '/..' . '/twig/twig/src/Node/Expression/Test/EvenTest.php',
+        'Twig\\Node\\Expression\\Test\\NonStringCoercingInputTest' => __DIR__ . '/..' . '/twig/twig/src/Node/Expression/Test/NonStringCoercingInputTest.php',
         'Twig\\Node\\Expression\\Test\\NullTest' => __DIR__ . '/..' . '/twig/twig/src/Node/Expression/Test/NullTest.php',
         'Twig\\Node\\Expression\\Test\\OddTest' => __DIR__ . '/..' . '/twig/twig/src/Node/Expression/Test/OddTest.php',
         'Twig\\Node\\Expression\\Test\\SameasTest' => __DIR__ . '/..' . '/twig/twig/src/Node/Expression/Test/SameasTest.php',
@@ -8940,10 +8942,10 @@ class ComposerStaticInit284d30fd6b8c681a65a6d80e2561bb4f
     public static function getInitializer(ClassLoader $loader)
     {
         return \Closure::bind(function () use ($loader) {
-            $loader->prefixLengthsPsr4 = ComposerStaticInit284d30fd6b8c681a65a6d80e2561bb4f::$prefixLengthsPsr4;
-            $loader->prefixDirsPsr4 = ComposerStaticInit284d30fd6b8c681a65a6d80e2561bb4f::$prefixDirsPsr4;
-            $loader->prefixesPsr0 = ComposerStaticInit284d30fd6b8c681a65a6d80e2561bb4f::$prefixesPsr0;
-            $loader->classMap = ComposerStaticInit284d30fd6b8c681a65a6d80e2561bb4f::$classMap;
+            $loader->prefixLengthsPsr4 = ComposerStaticInitae235f2214767d00053115d8b04f3be1::$prefixLengthsPsr4;
+            $loader->prefixDirsPsr4 = ComposerStaticInitae235f2214767d00053115d8b04f3be1::$prefixDirsPsr4;
+            $loader->prefixesPsr0 = ComposerStaticInitae235f2214767d00053115d8b04f3be1::$prefixesPsr0;
+            $loader->classMap = ComposerStaticInitae235f2214767d00053115d8b04f3be1::$classMap;
 
         }, null, ClassLoader::class);
     }

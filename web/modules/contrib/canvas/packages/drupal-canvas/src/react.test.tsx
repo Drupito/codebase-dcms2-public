@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
 import * as context from './context';
+import * as dateFormatter from './date-formatter';
 import * as root from './index';
 import * as clientContext from './jsonapi-client-context';
 import * as react from './react';
@@ -9,16 +10,20 @@ import * as react from './react';
 import type {
   CanvasContextProviderProps,
   JsonApiClientProviderProps,
+  TranslationsProviderProps,
 } from './react';
 
 const names = [
   'CanvasContextProvider',
   'JsonApiClientProvider',
+  'TranslationsProvider',
+  'useDateFormatter',
   'useHasCanvasContext',
   'useHasJsonApiClient',
   'useJsonApiClient',
   'usePageContext',
   'useSiteContext',
+  'useTranslation',
 ];
 
 describe('React entry point', () => {
@@ -26,7 +31,9 @@ describe('React entry point', () => {
     expect(Object.keys(react).sort()).toEqual(names);
     for (const [name, value] of Object.entries(react)) {
       expect(value).toBe(
-        { ...context, ...clientContext }[name as keyof typeof react],
+        { ...context, ...dateFormatter, ...clientContext }[
+          name as keyof typeof react
+        ],
       );
       expect(root).not.toHaveProperty(name);
     }
@@ -54,6 +61,9 @@ describe('React entry point', () => {
     const clientProps: JsonApiClientProviderProps = {
       client: root.createJsonApiClient({ baseUrl: 'https://example.test' }),
     };
+    const translationsProps: TranslationsProviderProps = {
+      translations: { strings: { '': { 'React entry': 'Entrée React' } } },
+    };
     function Probe() {
       expect(react.usePageContext()).toBe(context.usePageContext());
       expect(react.useJsonApiClient()).toBe(clientProps.client);
@@ -61,16 +71,18 @@ describe('React entry point', () => {
       expect(react.useHasCanvasContext()).toBe(true);
       expect(react.useHasJsonApiClient()).toBe(true);
       expect(react.useSiteContext()).toBeNull();
-      return <h1>{react.usePageContext()?.pageTitle}</h1>;
+      return <h1>{react.useTranslation().t('React entry')}</h1>;
     }
     expect(
       renderToStaticMarkup(
         <react.CanvasContextProvider {...props}>
-          <react.JsonApiClientProvider {...clientProps}>
-            <Probe />
-          </react.JsonApiClientProvider>
+          <react.TranslationsProvider {...translationsProps}>
+            <react.JsonApiClientProvider {...clientProps}>
+              <Probe />
+            </react.JsonApiClientProvider>
+          </react.TranslationsProvider>
         </react.CanvasContextProvider>,
       ),
-    ).toBe('<h1>React entry</h1>');
+    ).toBe('<h1>Entrée React</h1>');
   });
 });

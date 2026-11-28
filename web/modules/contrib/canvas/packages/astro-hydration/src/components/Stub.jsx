@@ -15,6 +15,7 @@ const { ...tailwindMerge } = await import('tailwind-merge');
 const { cva } = await import('class-variance-authority');
 const { DrupalJsonApiParams } = await import('../lib/jsonapi-params');
 const useSwr = await import('../lib/swr');
+const hydrationData = await import('../lib/hydration-data');
 const tailwindTypography = await import('../lib/tailwindcss-typography');
 
 const { ...drupalCanvas } = await import('../lib/drupal-canvas');
@@ -29,7 +30,7 @@ const {
 } = await import('drupal-canvas/drupal-utils');
 const Image = await import('drupal-canvas/next-image-standalone');
 const { cn } = await import('drupal-canvas/utils');
-const { JsonApiClient } = await import('drupal-canvas/jsonapi-client');
+const { ...jsonApiClient } = await import('drupal-canvas/jsonapi-client');
 const { getNodePath, sortMenu } = await import('drupal-canvas/jsonapi-utils');
 
 // Only load in the browser: Astro evaluates this module during SSR/build when
