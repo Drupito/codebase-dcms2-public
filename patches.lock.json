@@ -1,5 +1,5 @@
 {
-    "_hash": "d0bd833f932b0d021eaecb2d4b9b4f93700f8b552bc125a4abc2cb40db9492cc",
+    "_hash": "31d3927a8795e0514c8126655f1f2b6c27ec3b8ba6219761e8ca8baf3f3dc4d1",
     "patches": {
         "drupal/core": [
             {
@@ -8,6 +8,38 @@
                 "url": "patches/installer-error-msg.patch",
                 "sha256": "800c89bc9b728fbe791d28a385e9ea34a92de4ca7bc3ca663dcb8aae1c7dfd36",
                 "depth": 2,
+                "extra": {
+                    "provenance": "root"
+                }
+            }
+        ],
+        "drupal/canvas": [
+            {
+                "package": "drupal/canvas",
+                "description": "Regenerate missing asset files when library info is rebuilt",
+                "url": "patches/canvas-regenerate-missing-asset-files.patch",
+                "sha256": "c214ef42c82a290277b89ffe57724c58b45355074ef6fb8725fb51ea01d10f79",
+                "depth": 1,
+                "extra": {
+                    "provenance": "root"
+                }
+            },
+            {
+                "package": "drupal/canvas",
+                "description": "Canvas breaks private file uploads",
+                "url": "patches/canvas-3577155-private-scheme.patch",
+                "sha256": "0aefa89d998429748f63a509b3fbacc8bded0c79a1ff429306d5344971b2304f",
+                "depth": 1,
+                "extra": {
+                    "provenance": "root"
+                }
+            },
+            {
+                "package": "drupal/canvas",
+                "description": "Unable to use Ajax submission for a Webform block inside another component's slot",
+                "url": "patches/canvas-3553957-mr701-webformsloterror.patch",
+                "sha256": "3057263416e7a8d30de698f0c6fa8b666a585a0a3449bfd0594b9317daf3b954",
+                "depth": 1,
                 "extra": {
                     "provenance": "root"
                 }

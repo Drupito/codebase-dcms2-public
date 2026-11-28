@@ -1,0 +1,137 @@
+diff --git a/src/Hook/LibraryHooks.php b/src/Hook/LibraryHooks.php
+index acc6e72a8..338e8d097 100644
+--- a/src/Hook/LibraryHooks.php
++++ b/src/Hook/LibraryHooks.php
+@@ -6,13 +6,17 @@
+ 
+ use Drupal\canvas\Entity\AssetLibrary;
+ use Drupal\canvas\Entity\BrandKit;
++use Drupal\canvas\Entity\CanvasAssetInterface;
+ use Drupal\canvas\Entity\JavaScriptComponent;
++use Drupal\canvas\EntityHandlers\CanvasAssetStorage;
+ use Drupal\canvas\Version;
+ use Drupal\Core\Asset\LibraryDiscoveryParser;
+ use Drupal\Core\Config\ConfigFactoryInterface;
++use Drupal\Core\Entity\EntityTypeManagerInterface;
+ use Drupal\Core\Extension\ModuleExtensionList;
+ use Drupal\Core\Extension\ModuleHandlerInterface;
+ use Drupal\Core\Extension\ThemeHandlerInterface;
++use Drupal\Core\File\Exception\FileException;
+ use Drupal\Core\Hook\Attribute\Hook;
+ use Drupal\Core\Plugin\Discovery\YamlDiscovery;
+ use Drupal\Core\StringTranslation\TranslatableMarkup;
+@@ -34,6 +38,7 @@ public function __construct(
+     private readonly ThemeHandlerInterface $themeHandler,
+     private readonly ModuleExtensionList $moduleExtensionList,
+     private readonly Version $version,
++    private readonly EntityTypeManagerInterface $entityTypeManager,
+   ) {
+   }
+ 
+@@ -104,6 +109,7 @@ public function libraryInfoBuild(): array {
+     // @see \Drupal\canvas\Entity\AssetLibrary::getAssetLibrary()
+     // @see \Drupal\canvas\EntityHandlers\CanvasAssetStorage::generateFiles()
+     foreach (AssetLibrary::loadMultiple() as $library_id => $library) {
++      $this->ensureAssetFilesExist($library);
+       $library_name = "asset_library." . $library->id();
+       // Prod.
+       $libraries[$library_name] = [
+@@ -132,6 +138,7 @@ public function libraryInfoBuild(): array {
+     // @see \Drupal\canvas\Entity\BrandKit::getAssetLibrary()
+     // @see \Drupal\canvas\EntityHandlers\CanvasAssetStorage::generateFiles()
+     foreach (BrandKit::loadMultiple() as $brand_kit_id => $brand_kit) {
++      $this->ensureAssetFilesExist($brand_kit);
+       $library_name = "brand_kit." . $brand_kit->id();
+       // Prod.
+       $libraries[$library_name] = [
+@@ -150,6 +157,7 @@ public function libraryInfoBuild(): array {
+       if ($component->isExternal() && !$component->hasFallbackImplementation()) {
+         continue;
+       }
++      $this->ensureAssetFilesExist($component);
+       $library_name = "astro_island." . $component_id;
+       // Prod.
+       if ($component->hasCss()) {
+@@ -196,6 +204,34 @@ public function libraryInfoBuild(): array {
+     return $libraries;
+   }
+ 
++  /**
++   * Regenerates the CSS and JS files of an asset entity if they are missing.
++   *
++   * The files are normally only written when the config entity is saved. If
++   * they disappear afterwards (for example: the config was deployed or the site
++   * was migrated without the generated files), nothing would write them again
++   * and every reference to them would be a 404. The file names are derived
++   * from the file contents, so regenerating restores the exact same URLs.
++   *
++   * @see \Drupal\canvas\EntityHandlers\CanvasAssetStorage::generateFiles()
++   */
++  private function ensureAssetFilesExist(CanvasAssetInterface $entity): void {
++    $css_missing = $entity->hasCss() && !file_exists($entity->getCssPath());
++    $js_missing = $entity->hasJs() && !file_exists($entity->getJsPath());
++    if (!$css_missing && !$js_missing) {
++      return;
++    }
++    $storage = $this->entityTypeManager->getStorage($entity->getEntityTypeId());
++    \assert($storage instanceof CanvasAssetStorage);
++    try {
++      $storage->generateFiles($entity);
++    }
++    catch (FileException) {
++      // An unwritable assets directory must not break library discovery: the
++      // result is the same missing file as before.
++    }
++  }
++
+   /**
+    * Creates Canvas-specific versions of any core-owned dependencies.
+    *
+diff --git a/tests/src/Kernel/Config/AssetLibraryStorageTest.php b/tests/src/Kernel/Config/AssetLibraryStorageTest.php
+index efa8a242c..b1f4c7a00 100644
+--- a/tests/src/Kernel/Config/AssetLibraryStorageTest.php
++++ b/tests/src/Kernel/Config/AssetLibraryStorageTest.php
+@@ -46,6 +46,43 @@ public function testGeneratedFiles(): void {
+     $this->assertGeneratedFiles($asset_library);
+   }
+ 
++  /**
++   * Tests that missing files are regenerated when library info is rebuilt.
++   *
++   * @legacy-covers \Drupal\canvas\Hook\LibraryHooks::libraryInfoBuild
++   */
++  public function testMissingFilesAreRegeneratedOnLibraryInfoBuild(): void {
++    $asset_library = AssetLibrary::load(AssetLibrary::GLOBAL_ID);
++    self::assertNotNull($asset_library);
++    $asset_library->set('js', [
++      'original' => 'console.log("hey");',
++      'compiled' => 'console.log("hey");',
++    ]);
++    $asset_library->set('css', [
++      'original' => '.test { display: none; }',
++      'compiled' => '.test { display: none; }',
++    ]);
++    $asset_library->save();
++    $css_path = $asset_library->getCssPath();
++    $js_path = $asset_library->getJsPath();
++    self::assertFileExists($css_path);
++    self::assertFileExists($js_path);
++
++    // Simulate the config having been moved to an environment without the
++    // generated files.
++    unlink($css_path);
++    unlink($js_path);
++    self::assertFileDoesNotExist($css_path);
++    self::assertFileDoesNotExist($js_path);
++
++    // Rebuilding library info (as happens after a cache clear) restores them.
++    $this->container->get('library.discovery')->clear();
++    $this->container->get('library.discovery')->getLibrariesByExtension('canvas');
++    self::assertFileExists($css_path);
++    self::assertFileExists($js_path);
++    self::assertSame('.test { display: none; }', file_get_contents($css_path));
++  }
++
+   protected function assertGeneratedFiles(CanvasAssetInterface $entity): void {
+     $this->assertTrue($entity->isNew());
+ 

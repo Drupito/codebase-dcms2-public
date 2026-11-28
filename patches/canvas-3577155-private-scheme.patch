@@ -1,0 +1,245 @@
+diff --git a/src/Plugin/Field/FieldTypeOverride/FileUriItemOverride.php b/src/Plugin/Field/FieldTypeOverride/FileUriItemOverride.php
+index 4141e0a15b7a7b08d13a498c26c2d5b17416225a..b1d29c45790926fb4f3170840b6024440c7d4b59 100644
+--- a/src/Plugin/Field/FieldTypeOverride/FileUriItemOverride.php
++++ b/src/Plugin/Field/FieldTypeOverride/FileUriItemOverride.php
+@@ -24,15 +24,7 @@ class FileUriItemOverride extends FileUriItem {
+     $properties['value']
+       ->setClass(UriOverride::class)
+       // The `file_uri` field type stores a URI that uses a stream wrapper URI.
+-      // Avoid making this constraint depend on the installed stream wrappers by
+-      // simply stating that the scheme of this URI is NOT a browser-accessible
+-      // scheme like `http`, `https`, nor a root-relative URL.
+-      // @todo should respect the `uri_scheme` field storage setting of \Drupal\file\Plugin\Field\FieldType\FileItem
+-      // @see \Drupal\file\Plugin\Field\FieldType\FileItem::defaultStorageSettings()
+-      ->addConstraint(UriConstraint::PLUGIN_ID, ['allowReferences' => FALSE])
+-      ->addConstraint(UriSchemeConstraint::PLUGIN_ID, [
+-        'allowedSchemes' => ['public'],
+-      ]);
++      ->addConstraint(UriConstraint::PLUGIN_ID, ['allowReferences' => FALSE]);
+     $properties['url']
+       ->setClass(ComputedFileUrlOverride::class)
+       // The `url` property is computed using the `value` property, which is
+diff --git a/src/ShapeMatcher/EntityFieldPropSourceMatcher.php b/src/ShapeMatcher/EntityFieldPropSourceMatcher.php
+index cb1ff8c70f97176c32b18f192756dc4ef2253e63..3a192ee313165248ec869bca71f86392894b5269 100644
+--- a/src/ShapeMatcher/EntityFieldPropSourceMatcher.php
++++ b/src/ShapeMatcher/EntityFieldPropSourceMatcher.php
+@@ -9,6 +9,7 @@ use Drupal\canvas\JsonSchemaInterpreter\JsonSchemaStringFormat;
+ use Drupal\canvas\JsonSchemaInterpreter\JsonSchemaType;
+ use Drupal\canvas\Plugin\ComponentPluginManager;
+ use Drupal\canvas\Plugin\Validation\Constraint\UriConstraint;
++use Drupal\canvas\Plugin\Validation\Constraint\UriSchemeConstraint;
+ use Drupal\canvas\Plugin\Validation\Constraint\UriTargetFileExtensionsConstraint;
+ use Drupal\canvas\Plugin\Validation\Constraint\UriTargetMediaTypeConstraint;
+ use Drupal\canvas\PropExpressions\StructuredData\EntityFieldBasedPropExpressionInterface;
+@@ -849,10 +850,9 @@ final class EntityFieldPropSourceMatcher {
+             // @phpstan-ignore-next-line argument.type
+             && is_a(FieldItemAnalyzer::getReferenceDependency($property_definition)->getFieldDefinition()->getItemDefinition()->getClass(), FileUriItem::class, TRUE);
+ 
+-          // If either of those are true, the File entity's `FileExtension`
+-          // constraint must be reflected at the field property level to allow
+-          // for correct shape matching.
+-          // @todo also update the stream wrappers allowed (in the `UriScheme` constraint) based on file field storage settings
++          // If either of those are true, the File entity's `FileExtension` and
++          // `UriScheme` constraints must be reflected at the field property
++          // level to allow for correct shape matching.
+           $file_entity_constraints = match (TRUE) {
+             $is_file_uri_field => $entity_data_definition->getConstraints(),
+             // @phpstan-ignore-next-line argument.type
+@@ -886,6 +886,17 @@ final class EntityFieldPropSourceMatcher {
+               ]);
+               $property_definition = $transformed_property_data_definition;
+             }
++            // Narrow the raw stored URI's `UriScheme` to the scheme the
++            // referencing file field is configured to store to. Only the stored
++            // `value` uses a stream-wrapper scheme; the computed `url` (and
++            // image `src`) properties are browser URLs and keep their own
++            // `http`/`https` constraint.
++            // @see \Drupal\canvas\Plugin\Field\FieldTypeOverride\FileUriItemOverride
++            if ($property_name === 'value' && \array_key_exists('UriScheme', $file_entity_constraints)) {
++              $transformed_property_data_definition = clone $property_definition;
++              $transformed_property_data_definition->addConstraint(UriSchemeConstraint::PLUGIN_ID, $file_entity_constraints['UriScheme']);
++              $property_definition = $transformed_property_data_definition;
++            }
+           }
+           // TRICKY: treat TextProcessed as a primitive, because it must retain
+           // its FilteredMarkup encapsulation to avoid Twig escaping the
+@@ -1423,6 +1434,14 @@ final class EntityFieldPropSourceMatcher {
+       ]);
+       \assert($field_item instanceof FileItem);
+       $target->addConstraint('FileExtension', $field_item->getUploadValidators()['FileExtension']);
++      // Carry the field's configured storage location so the stored file URI's
++      // `UriScheme` constraint can be narrowed to it during matching: a field
++      // that stores to `private://` should only match files stored privately.
++      // @see \Drupal\file\Plugin\Field\FieldType\FileItem::defaultStorageSettings()
++      $uri_scheme = $field_definition->getSetting('uri_scheme');
++      if (\is_string($uri_scheme) && $uri_scheme !== '') {
++        $target->addConstraint(UriSchemeConstraint::PLUGIN_ID, ['allowedSchemes' => [$uri_scheme]]);
++      }
+     }
+     return $target;
+   }
+diff --git a/tests/src/Kernel/FileUriItemOverrideTest.php b/tests/src/Kernel/FileUriItemOverrideTest.php
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a4fda4f112cb7ec5415fbde2877a17092f8a71f
+--- /dev/null
++++ b/tests/src/Kernel/FileUriItemOverrideTest.php
+@@ -0,0 +1,99 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Drupal\Tests\canvas\Kernel;
++
++use Drupal\canvas\Plugin\Field\FieldTypeOverride\FileUriItemOverride;
++use Drupal\Core\DependencyInjection\ContainerBuilder;
++use Drupal\file\Entity\File;
++use Drupal\file\FileInterface;
++use Drupal\Tests\canvas\Traits\ConstraintViolationsTestTrait;
++use Drupal\user\Entity\User;
++use Drupal\user\UserInterface;
++use PHPUnit\Framework\Attributes\CoversClass;
++use PHPUnit\Framework\Attributes\DataProvider;
++use PHPUnit\Framework\Attributes\Group;
++
++/**
++ * Tests that a stored file URI validates regardless of its stream wrapper.
++ *
++ * Regression: canvas overrode the File entity `uri` field to allow only
++ * `public://`, so a File entity stored under any other scheme (`private://` or
++ * a contrib wrapper) failed validation — breaking recipe content imports and
++ * REST uploads on sites that store files anywhere but the public file system.
++ *
++ * @see \Drupal\canvas\Plugin\Field\FieldTypeOverride\FileUriItemOverride
++ */
++#[CoversClass(FileUriItemOverride::class)]
++#[Group('canvas')]
++final class FileUriItemOverrideTest extends CanvasKernelTestBase {
++
++  use ConstraintViolationsTestTrait;
++
++  /**
++   * {@inheritdoc}
++   *
++   * `file_test` registers a `dummy://` stream wrapper, standing in for any
++   * contrib scheme (s3fs et al) beyond core's `public`/`private`.
++   */
++  protected static $modules = [
++    'file_test',
++  ];
++
++  /**
++   * A valid file owner, so whole-entity validation has no unrelated violations.
++   */
++  private UserInterface $owner;
++
++  /**
++   * {@inheritdoc}
++   */
++  protected function setUp(): void {
++    parent::setUp();
++    $this->installEntitySchema('user');
++    $this->installEntitySchema('file');
++    // Register the private stream wrapper, then rebuild so the field-type
++    // override (applied via hook_field_info_alter) is in effect.
++    // @see \Drupal\Core\CoreServiceProvider::register()
++    $this->setSetting('file_private_path', 'sites/default/private');
++    $container = $this->container->get('kernel')->rebuildContainer();
++    \assert($container instanceof ContainerBuilder);
++    $this->container = $container;
++    $this->owner = User::create(['name' => 'owner', 'status' => TRUE]);
++    $this->owner->save();
++  }
++
++  /**
++   * @return array<string, array{0: string}>
++   *   Keyed by scenario; each case is [stored file URI].
++   */
++  public static function providerStoredUri(): array {
++    return [
++      'public: the default local scheme' => ['public://canvas.png'],
++      'private: the opt-in core local scheme' => ['private://canvas.png'],
++      // A contrib scheme (registered here by file_test) beyond core's two.
++      'dummy: a contrib stream wrapper' => ['dummy://canvas.png'],
++    ];
++  }
++
++  /**
++   * A File entity validates no matter which stream wrapper stores it.
++   */
++  #[DataProvider('providerStoredUri')]
++  public function testStoredUriValidates(string $uri): void {
++    $file = File::create([
++      'uri' => $uri,
++      'filename' => 'canvas.png',
++      'filemime' => 'image/png',
++      'filesize' => 1024,
++      'uid' => $this->owner->id(),
++      'status' => FileInterface::STATUS_PERMANENT,
++    ]);
++    // Validate the whole entity (as default_content and REST do on import)…
++    self::assertEntityIsValid($file);
++    // …and the `uri` field specifically, where the scheme constraint lives.
++    self::assertSame([], self::violationsToArray($file->get('uri')->validate()));
++  }
++
++}
+diff --git a/tests/src/Kernel/ShapeMatcher/EntityFieldPropSourceMatcherTest.php b/tests/src/Kernel/ShapeMatcher/EntityFieldPropSourceMatcherTest.php
+index 9c46b80d4034f53988d3bfea9fed4fef41ee0486..ce697438d88fc8c2741b5fc5042fd25377601c4c 100644
+--- a/tests/src/Kernel/ShapeMatcher/EntityFieldPropSourceMatcherTest.php
++++ b/tests/src/Kernel/ShapeMatcher/EntityFieldPropSourceMatcherTest.php
+@@ -1019,6 +1019,55 @@ class EntityFieldPropSourceMatcherTest extends PropSourceMatcherTestBase {
+     }
+   }
+ 
++  /**
++   * A file field's `uri_scheme` narrows which stored files its shape matches.
++   *
++   * The `stream-wrapper-image-uri` prop shape expects a stored (public) stream
++   * wrapper image URI, matched against a file field's raw `uri` value. Proves
++   * the matcher reflects the referencing file field's configured storage
++   * location into that URI's `UriScheme` constraint: a field that stores to
++   * `private://` must NOT satisfy a `public://`-expecting prop, while an
++   * otherwise identical `public://` field must. Before this, the File entity's
++   * `uri` scheme was hardcoded, so every file field matched regardless of where
++   * it actually stores its files.
++   *
++   * The `stream-wrapper-image-uri` definition (in schema.json) pins
++   * `x-allowed-schemes` to `["public"]`.
++   *
++   * @see \Drupal\canvas\ShapeMatcher\EntityFieldPropSourceMatcher::getConstrainedTargetDefinition()
++   */
++  public function testFileFieldUriSchemeNarrowsMatching(): void {
++    // Two image fields that differ ONLY in where they store their files.
++    foreach (['field_public_photo' => 'public', 'field_private_photo' => 'private'] as $field_name => $uri_scheme) {
++      FieldStorageConfig::create([
++        'entity_type' => 'node',
++        'field_name' => $field_name,
++        'type' => 'image',
++        'cardinality' => 1,
++        'settings' => ['uri_scheme' => $uri_scheme],
++      ])->save();
++      FieldConfig::create([
++        'entity_type' => 'node',
++        'field_name' => $field_name,
++        'bundle' => 'foo',
++      ])->save();
++    }
++
++    $prop_shape = PropShape::normalize([
++      'type' => 'string',
++      '$ref' => 'json-schema-definitions://canvas.module/stream-wrapper-image-uri',
++    ]);
++    $matcher = \Drupal::service(EntityFieldPropSourceMatcher::class);
++    \assert($matcher instanceof EntityFieldPropSourceMatcher);
++    $matched_field_names = \array_map(
++      fn (EntityFieldPropSource $s): string => $s->expression->getFieldName(),
++      $matcher->match(FALSE, $prop_shape, 'node', 'foo'),
++    );
++
++    self::assertContains('field_public_photo', $matched_field_names, 'A public:// image field should satisfy a public-scheme stream-wrapper URI prop.');
++    self::assertNotContains('field_private_photo', $matched_field_names, 'A private:// image field must NOT satisfy a public-scheme stream-wrapper URI prop.');
++  }
++
+   /**
+    * Tests that document shape matching filters by allowed file extensions.
+    *
